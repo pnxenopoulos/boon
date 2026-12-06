@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::ReloadTime,
-    id: "reload_time.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = HeroStat::ReloadTime.v1_rule();
 
 /// Calculate `base_seconds * (1 + percent / 100)` without rounding.
 /// A negative percentage reduces time. Combining adjustments requires a separate rule.

@@ -57,14 +57,20 @@ def test_barrier_snapshots_match_serial_reference(
     )
 
 
-def test_player_positions_match_snapshot_columns(demo: Demo) -> None:
-    ticks = sorted(demo.player_ticks["tick"].unique().to_list())[100:103]
-    frame = demo.snapshots(ticks=ticks)
-    assert isinstance(frame, pl.DataFrame)
-    expected = frame.select("tick", "hero_id", "x", "y")
+@pytest.mark.parametrize(("samples", "segments"), [(3, 1), (15, 1), (15, 4)])
+def test_player_positions_match_snapshot_columns(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch, samples: int, segments: int
+) -> None:
+    full = demo.player_ticks.select("tick", "hero_id", "x", "y")
+    available = full["tick"].unique().sort().to_list()
+    ticks = available[:: max(1, len(available) // samples)][:samples]
+    expected = full.filter(pl.col("tick").is_in(ticks))
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", str(segments))
     positions = demo._player_positions(ticks)
-    assert positions.sort(["tick", "hero_id"]).equals(
-        expected.sort(["tick", "hero_id"])
+    assert_frame_equal(
+        positions.sort(["tick", "hero_id"]),
+        expected.sort(["tick", "hero_id"]),
+        check_exact=True,
     )
 
 

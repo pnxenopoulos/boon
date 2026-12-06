@@ -2,24 +2,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use boon::rift::{RIFT_COORD_SANITY, rift_lane_for};
+use boon::rift::RiftTracker;
 use colored::Colorize;
-use serde::Serialize;
-
-/// One completed Rift.
-#[derive(Serialize)]
-struct RiftOutput {
-    rift_num: i32,
-    announce_tick: Option<i32>,
-    active_tick: i32,
-    capture_tick: Option<i32>,
-    expire_tick: Option<i32>,
-    winning_team: Option<i32>,
-    lane: i64,
-    x: f32,
-    y: f32,
-    z: f32,
-}
 
 /// List Rift (Koth) lifecycle rows — one per Rift.
 pub fn run(
@@ -37,114 +21,15 @@ pub fn run(
         .into_iter()
         .collect();
 
+    let mut tracker = RiftTracker::default();
     let mut keys_resolved = false;
-    let mut rk_cashin_started: Option<u64> = None;
-    let mut rk_scoring_team: Option<u64> = None;
-    let mut rk_location: Option<u64> = None;
-
-    let mut rows: Vec<RiftOutput> = Vec::new();
-    let mut counter: i32 = 0;
-    let mut live = false;
-    let mut pending_announce: Option<i32> = None;
-    let mut cur_announce: Option<i32> = None;
-    let mut cur_active_tick: i32 = 0;
-    let mut cur_capture_tick: Option<i32> = None;
-    let mut cur_winning_team: Option<i32> = None;
-    let mut cur_loc: [f32; 3] = [0.0; 3];
-    let mut seen_contested = false;
-    let mut spawners_prev: HashSet<i32> = HashSet::new();
-    let mut spawners_cur: HashSet<i32> = HashSet::new();
-
+    let mut rows = Vec::new();
     parser
         .run_to_end_filtered(&class_filter, |ctx| {
-            if !keys_resolved && let Some(s) = ctx.serializers().get("CCitadelGameRulesProxy") {
-                rk_cashin_started = s.resolve_field_key("m_pGameRules.m_timeKothCashInStarted");
-                rk_scoring_team = s.resolve_field_key("m_pGameRules.m_nKothScoringTeam");
-                rk_location = s.resolve_field_key("m_pGameRules.m_vKothCashInCurrentLocation");
-                keys_resolved = true;
+            if !keys_resolved {
+                keys_resolved = tracker.resolve_keys(ctx);
             }
-
-            // A spawner absent last tick announces the next Rift. Entity indices
-            // are recycled and m_flCreateTime is not transmitted, so
-            // presence-diffing is the only reliable spawn signal.
-            for (idx, entity) in ctx.entities().iter() {
-                if entity.class_name.as_ref() == "CCitadelItemKothSpawner" {
-                    spawners_cur.insert(idx);
-                    if !spawners_prev.contains(&idx) && !live {
-                        pending_announce = Some(ctx.tick());
-                    }
-                }
-            }
-            std::mem::swap(&mut spawners_prev, &mut spawners_cur);
-            spawners_cur.clear();
-
-            let Some((_, entity)) = ctx
-                .entities()
-                .iter()
-                .find(|(_, e)| e.class_name.as_ref() == "CCitadelGameRulesProxy")
-            else {
-                return;
-            };
-
-            // m_timeKothCashInStarted holds a real GameTime_t while a Rift is
-            // contestable and 0 otherwise. It is re-armed mid-Rift (resetting the
-            // give-up timer), so only the 0 -> non-zero edge marks the start.
-            let cashin_started = entity.get_f32(rk_cashin_started);
-            let is_live = cashin_started > 0.0 && cashin_started.is_finite();
-            let scoring_team = entity.get_i64(rk_scoring_team) as i32;
-
-            if is_live && !live {
-                live = true;
-                cur_announce = pending_announce.take();
-                cur_active_tick = ctx.tick();
-                cur_capture_tick = None;
-                cur_winning_team = None;
-                cur_loc = [0.0; 3];
-                seen_contested = scoring_team <= 0;
-            }
-
-            if live {
-                // Only read the location while the cash-in is still live: it is
-                // cleared to FLT_MAX on the same tick the Rift resolves, which
-                // would otherwise overwrite the real position.
-                if is_live {
-                    let loc = entity.get_vector3(rk_location);
-                    if loc != [0.0; 3] && loc.iter().all(|c| c.abs() < RIFT_COORD_SANITY) {
-                        cur_loc = loc;
-                    }
-                }
-                // m_nKothScoringTeam keeps the previous Rift's winner until the
-                // next one opens, so only count a positive value once this Rift
-                // has been seen contested (-1).
-                if scoring_team <= 0 {
-                    seen_contested = true;
-                } else if seen_contested && cur_capture_tick.is_none() {
-                    cur_capture_tick = Some(ctx.tick());
-                    cur_winning_team = Some(scoring_team);
-                }
-            }
-
-            if !is_live && live {
-                live = false;
-                counter += 1;
-                rows.push(RiftOutput {
-                    rift_num: counter,
-                    announce_tick: cur_announce,
-                    active_tick: cur_active_tick,
-                    capture_tick: cur_capture_tick,
-                    // No winner by the time the Rift clears => it timed out.
-                    expire_tick: if cur_capture_tick.is_none() {
-                        Some(ctx.tick())
-                    } else {
-                        None
-                    },
-                    winning_team: cur_winning_team,
-                    lane: rift_lane_for(cur_loc[0], cur_loc[1]),
-                    x: cur_loc[0],
-                    y: cur_loc[1],
-                    z: cur_loc[2],
-                });
-            }
+            rows.extend(tracker.update(ctx));
         })
         .with_context(|| "failed to parse demo")?;
 

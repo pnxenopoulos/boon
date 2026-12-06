@@ -43,6 +43,8 @@ pub(super) struct EventDescriptor {
 
 #[derive(Default)]
 pub(crate) struct CitadelAdapter {
+    pub(super) restart_seeds: Option<super::restart::Seeds>,
+    pub(super) slot_reads: Option<super::restart::SlotReads>,
     packet_body: Vec<u8>,
     descriptors: HashMap<i32, EventDescriptor>,
     tick_events: Vec<GameEvent>,
@@ -61,6 +63,9 @@ impl DemoAdapter for CitadelAdapter {
         context: &mut CommandContext<'_, '_>,
     ) -> Result<()> {
         let tick = frame.header().tick;
+        if let Some(seeds) = &mut self.restart_seeds {
+            seeds.before(frame.offset(), context.state());
+        }
         match frame.header().cmd {
             demo_command::SEND_TABLES => {
                 let command = CDemoSendTables::decode(body)?;
@@ -203,6 +208,9 @@ impl CitadelAdapter {
                 continue;
             }
 
+            if self.restart_seeds.is_some() && message_type == svc::PACKET_ENTITIES {
+                continue;
+            }
             let payload = if let Some(payload) = message.payload() {
                 payload
             } else {
@@ -231,11 +239,18 @@ impl CitadelAdapter {
                 }
                 svc::PACKET_ENTITIES => {
                     let message = CsvcMsgPacketEntities::decode(payload)?;
-                    context.apply_packet_entities(PacketEntities::new(
+                    if let Some(reads) = &mut self.slot_reads {
+                        reads.observe(&message, context.state().class_info().bits());
+                    }
+                    let entities = PacketEntities::new(
                         message.updated_entries.unwrap_or_default(),
                         message.entity_data.as_deref().unwrap_or_default(),
                         message.has_pvs_vis_bits_deprecated.unwrap_or_default(),
-                    ))?;
+                    )
+                    .with_update_lengths(
+                        message.serialized_entities.as_deref().unwrap_or_default(),
+                    );
+                    context.apply_packet_entities(entities)?;
                 }
                 ge::SOURCE1_LEGACY_GAME_EVENT_LIST => {
                     let message = CMsgSource1LegacyGameEventList::decode(payload)?;

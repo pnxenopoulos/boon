@@ -191,8 +191,8 @@ impl StateEvidenceKeys {
 
 impl MaskKeys {
     fn resolve(serializer: &Serializer, path: &str) -> Option<Self> {
-        let mut fp = FieldPath::unpack(serializer.resolve_field_key(path)?);
-        let indices = fp.data.get(..=fp.last)?;
+        let field_path = FieldPath::unpack(serializer.resolve_field_key(path)?);
+        let indices = field_path.data.get(..=field_path.last)?;
         let mut field = serializer
             .fields
             .get(usize::try_from(*indices.first()?).ok()?)?
@@ -204,17 +204,8 @@ impl MaskKeys {
         if length == 0 || length > usize::from(u8::MAX) + 1 {
             return None;
         }
-        let next = fp.last.checked_add(1)?;
-        // pbdems2's dotted-name lookup does not address fixed-array elements.
-        // Append a validated wire index using its public FieldPath API instead.
-        fp.data.get(next)?;
         let keys = (0..length)
-            .map(|index| {
-                field.get_child(index)?;
-                fp.data[next] = i16::try_from(index).ok()?;
-                fp.last = next;
-                fp.try_pack()
-            })
+            .map(|index| serializer.resolve_field_key(&format!("{path}.{index}")))
             .collect::<Option<Vec<_>>>()?;
         Some(Self(keys))
     }

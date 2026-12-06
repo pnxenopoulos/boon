@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::MoveSpeed,
-    id: "move_speed.v1",
-    version: 1,
-    documented_on: "2026-10-02",
-};
+pub const V1: Rule = HeroStat::MoveSpeed.v1_rule();
 
 #[derive(Debug, Default)]
 pub(crate) struct Modifiers {

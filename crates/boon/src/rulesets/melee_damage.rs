@@ -2,18 +2,8 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const LIGHT_V1: Rule = Rule {
-    stat: HeroStat::LightMeleeDamage,
-    id: "light_melee_damage.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
-pub const HEAVY_V1: Rule = Rule {
-    stat: HeroStat::HeavyMeleeDamage,
-    id: "heavy_melee_damage.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const LIGHT_V1: Rule = HeroStat::LightMeleeDamage.v1_rule();
+pub const HEAVY_V1: Rule = HeroStat::HeavyMeleeDamage.v1_rule();
 
 /// Add boon growth and spirit scaling, then apply additive melee and half weapon bonuses.
 /// `growth` is flat light-melee growth. Heavy growth uses the hero's base damage ratio.

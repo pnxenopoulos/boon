@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -13,7 +12,8 @@ import polars as pl
 from boon import data
 from boon import rulesets as builtin_rulesets
 from boon._selection import select_ticks, validate_steam_ids, validate_version
-from boon.hero_stats import CalculationError, StatMode
+from boon.hero_stats import _IDENTITY, _STAT_KEY, StatMode, _query_payload, _stat_values
+from boon.hero_stats import CalculationError as CalculationError
 from boon.rulesets import Rule
 
 if TYPE_CHECKING:
@@ -64,11 +64,6 @@ class AbilityStatResult:
     metadata: dict
 
 
-_IDENTITY = {
-    "tick": pl.Int32,
-    "steam_id": pl.UInt64,
-    "hero_id": pl.Int64,
-}
 _BINDING = {
     **_IDENTITY,
     "item_id": pl.UInt32,
@@ -120,11 +115,10 @@ def imbues(
     ticks = select_ticks(ticks)
     validate_steam_ids(steam_ids)
     directory = data.update(data_version)
-    try:
-        payload = json.loads(demo._imbues(directory, ticks, steam_ids=steam_ids))
-    except ValueError as error:
-        raise CalculationError(str(error)) from error
-    payload["metadata"]["data_version"] = data_version
+    payload = _query_payload(
+        data_version,
+        lambda: demo._imbues(directory, ticks, steam_ids=steam_ids),
+    )
     return ImbueResult(
         pl.DataFrame(payload["bindings"], schema=_BINDING),
         pl.DataFrame(
@@ -225,44 +219,26 @@ def calculate_ability_stats(
             "select one supported v1 ruleset for each requested ability stat"
         )
     directory = data.update(data_version)
-    try:
-        payload = json.loads(
-            demo._calculate_ability_stats(
-                directory,
-                ticks,
-                stats=[stat.value for stat in selected],
-                mode=mode.value,
-                steam_ids=steam_ids,
-                abilities=abilities,
-                include_items=include_items,
-                explain=explain,
-                strict=strict,
-            )
-        )
-    except ValueError as error:
-        raise CalculationError(str(error)) from error
-    payload["metadata"]["data_version"] = data_version
-    return AbilityStatResult(
-        pl.DataFrame(
-            payload["values"],
-            schema={
-                "mode": pl.String,
-                **_IDENTITY,
-                "ability_id": pl.UInt32,
-                "ability_name": pl.String,
-                "stat": pl.String,
-                "value": pl.Float64,
-                "unit": pl.String,
-                "ruleset": pl.String,
-                "status": pl.String,
-                "diagnostic": pl.String,
-            },
+    payload = _query_payload(
+        data_version,
+        lambda: demo._calculate_ability_stats(
+            directory,
+            ticks,
+            stats=[stat.value for stat in selected],
+            mode=mode.value,
+            steam_ids=steam_ids,
+            abilities=abilities,
+            include_items=include_items,
+            explain=explain,
+            strict=strict,
         ),
+    )
+    return AbilityStatResult(
+        _stat_values(payload, ability=True),
         pl.DataFrame(
             payload["contributions"],
             schema={
-                "mode": pl.String,
-                **_IDENTITY,
+                **_STAT_KEY,
                 "ability_id": pl.UInt32,
                 "stat": pl.String,
                 "value": pl.Float64,

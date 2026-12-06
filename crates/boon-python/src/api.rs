@@ -391,18 +391,7 @@ impl Demo {
                     end,
                 }
             };
-            // Static map nodes need the serial history, even for exact seeks.
-            // Other snapshot datasets keep their existing seek/parallel paths.
-            let frames = if !wants.any() {
-                (None, None, None)
-            } else if direct {
-                let TickPredicate::Set { ticks, .. } = &predicate else {
-                    unreachable!()
-                };
-                self.snapshots_at_ticks(ticks.iter().copied().collect(), wants)?
-            } else {
-                self.build_snapshots_parallel(wants, &predicate)?
-            };
+            let frames = self.snapshot_frames(wants, &predicate, direct)?;
             let ziplines = wants_ziplines
                 .then(|| self.zipline_snapshot_frame(&predicate))
                 .transpose()?;

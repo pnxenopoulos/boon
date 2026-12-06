@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::BulletVelocity,
-    id: "bullet_velocity.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = HeroStat::BulletVelocity.v1_rule();
 
 pub use super::METERS_PER_SOURCE_UNIT;
 

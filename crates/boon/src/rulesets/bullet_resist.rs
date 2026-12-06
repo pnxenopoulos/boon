@@ -3,9 +3,4 @@ use super::Rule;
 pub use super::resistance::calculate;
 use crate::hero_stats::HeroStat;
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::BulletResist,
-    id: "bullet_resist.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::BulletResist.v1_rule();

@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::HeroStat;
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::DashDuration,
-    id: "dash_duration.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::DashDuration.v1_rule();
 
 /// Return the hero's catalog duration in seconds, without rounding.
 ///

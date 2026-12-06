@@ -6,32 +6,6 @@ use anyhow::{Context, Result};
 use colored::Colorize;
 use serde::Serialize;
 
-/// Field keys for one ability entity class, resolved once and cached.
-struct AbilityKeys {
-    subclass_id: Option<u64>,
-    slot: Option<u64>,
-    cooldown_start: Option<u64>,
-    cooldown_end: Option<u64>,
-    remaining_charges: Option<u64>,
-    recharge_start: Option<u64>,
-    recharge_end: Option<u64>,
-    owner: Option<u64>,
-}
-
-/// Identity, cooldown, and charge state for change detection.
-#[derive(PartialEq)]
-struct AbilState {
-    owner: u32,
-    hero_id: i64,
-    ability_id: u32,
-    slot: i32,
-    cooldown_start: f32,
-    cooldown_end: f32,
-    remaining_charges: i32,
-    recharge_start: f32,
-    recharge_end: f32,
-}
-
 #[derive(Serialize)]
 struct AbilityTickOutput {
     tick: i32,
@@ -92,9 +66,7 @@ pub fn run(
 
     let mut keys_resolved = false;
     let mut pk_hero_id: Option<u64> = None;
-    // Per-ability-class resolved field keys, and per-entity previous state.
-    let mut ability_keys_cache: HashMap<String, AbilityKeys> = HashMap::new();
-    let mut prev: HashMap<boon::EntityId, AbilState> = HashMap::new();
+    let mut tracker = boon::ability_ticks::AbilityTracker::default();
     let mut events_out: Vec<AbilityTickOutput> = Vec::new();
 
     parser
@@ -105,84 +77,19 @@ pub fn run(
                 keys_resolved = true;
             }
 
-            for change in ctx.entities().entity_changes() {
-                if change.kind == boon::EntityChangeKind::Deleted {
-                    prev.remove(&change.id());
-                }
-            }
-
-            // Only the entities this tick actually changed — an ability's
-            // recorded fields only change when it receives an update, so
-            // scanning every active entity every tick is wasted work.
-            for &idx in ctx.entities().updated_indices() {
-                let Some(entity) = ctx.entities().get(idx) else {
-                    continue;
-                };
-                if !entity.class_name.contains("Ability") {
-                    continue;
-                }
-                if !ability_keys_cache.contains_key(entity.class_name.as_ref()) {
-                    let s = ctx.serializers().get(&entity.class_name);
-                    let r = |p: &str| s.and_then(|s| s.resolve_field_key(p));
-                    ability_keys_cache.insert(
-                        entity.class_name.to_string(),
-                        AbilityKeys {
-                            subclass_id: r("m_nSubclassID"),
-                            slot: r("m_eAbilitySlot"),
-                            cooldown_start: r("m_flCooldownStart"),
-                            cooldown_end: r("m_flCooldownEnd"),
-                            remaining_charges: r("m_iRemainingCharges"),
-                            recharge_start: r("m_flChargeRechargeStart"),
-                            recharge_end: r("m_flChargeRechargeEnd"),
-                            owner: r("m_hOwnerEntity"),
-                        },
-                    );
-                }
-                let keys = &ability_keys_cache[entity.class_name.as_ref()];
-                // Capability gate: real abilities expose cooldown + charges.
-                if keys.cooldown_end.is_none() || keys.remaining_charges.is_none() {
-                    continue;
-                }
-                let Some(owner) = entity.get_handle(keys.owner) else {
-                    continue;
-                };
-                let hero_id = ctx
-                    .entities()
-                    .get_by_handle(owner)
-                    .filter(|pawn| pawn.class_name.as_ref() == "CCitadelPlayerPawn")
-                    .map_or(0, |pawn| pawn.get_i64(pk_hero_id));
-                if hero_id == 0 {
-                    continue;
-                }
-                let state = AbilState {
-                    owner,
-                    hero_id,
-                    ability_id: entity.get_u32(keys.subclass_id),
-                    slot: entity.get_i64(keys.slot) as i32,
-                    cooldown_start: entity.get_f32(keys.cooldown_start),
-                    cooldown_end: entity.get_f32(keys.cooldown_end),
-                    remaining_charges: entity.get_i64(keys.remaining_charges) as i32,
-                    recharge_start: entity.get_f32(keys.recharge_start),
-                    recharge_end: entity.get_f32(keys.recharge_end),
-                };
-                let changed = prev.get(&entity.id()).map(|p| *p != state).unwrap_or(true);
-                if changed {
-                    events_out.push(AbilityTickOutput {
-                        tick: ctx.tick(),
-                        hero_id,
-                        ability: names
-                            .ability_name(entity.get_u32(keys.subclass_id))
-                            .to_string(),
-                        slot: entity.get_i64(keys.slot) as i32,
-                        cooldown_start: state.cooldown_start,
-                        cooldown_end: state.cooldown_end,
-                        remaining_charges: state.remaining_charges,
-                        charge_recharge_start: state.recharge_start,
-                        charge_recharge_end: state.recharge_end,
-                    });
-                    prev.insert(entity.id(), state);
-                }
-            }
+            tracker.update(ctx, pk_hero_id, |row| {
+                events_out.push(AbilityTickOutput {
+                    tick: ctx.tick(),
+                    hero_id: row.hero_id,
+                    ability: names.ability_name(row.ability_id).to_string(),
+                    slot: row.slot,
+                    cooldown_start: row.cooldown_start,
+                    cooldown_end: row.cooldown_end,
+                    remaining_charges: row.remaining_charges,
+                    charge_recharge_start: row.recharge_start,
+                    charge_recharge_end: row.recharge_end,
+                });
+            });
         })
         .with_context(|| "failed to parse demo")?;
 

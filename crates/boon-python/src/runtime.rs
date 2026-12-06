@@ -307,10 +307,17 @@ impl Demo {
         let keys = PtKeys::resolve(&init);
         drop(init);
 
+        let query = self
+            .parser
+            .query(&[
+                ("CCitadelPlayerPawn", &POSITION_PAWN_PATHS),
+                ("CCitadelPlayerController", &[PAWN_HANDLE_PATH]),
+            ])
+            .map_err(to_py_err)?;
         let mut merged = PlayerPositionCols::default();
         if ticks.len() <= 4 {
             for tick in ticks {
-                let ctx = self.parser.parse_to_tick(tick).map_err(to_py_err)?;
+                let ctx = query.parse_to_tick(tick).map_err(to_py_err)?;
                 if ctx.tick() == tick {
                     merged.collect_tick(&ctx, &keys);
                 }
@@ -322,7 +329,7 @@ impl Demo {
         let offsets = self.parser.full_packet_offsets().map_err(to_py_err)?;
         let count = parallel_segments().min(offsets.len().max(1));
         if count <= 1 {
-            self.parser
+            query
                 .decode_segment(None, i32::MAX, &filter, |ctx| {
                     if selected.contains(&ctx.tick()) {
                         merged.collect_tick(ctx, &keys);
@@ -333,7 +340,7 @@ impl Demo {
         }
 
         let ranges = segment_ranges(&offsets, count);
-        let parser = &self.parser;
+        let query = &query;
         let parts: PyResult<Vec<DataFrame>> = std::thread::scope(|scope| {
             let handles: Vec<_> = ranges
                 .iter()
@@ -343,7 +350,7 @@ impl Demo {
                     let selected = &selected;
                     scope.spawn(move || -> PyResult<DataFrame> {
                         let mut columns = PlayerPositionCols::default();
-                        parser
+                        query
                             .decode_segment(start, end_tick, filter, |ctx| {
                                 if selected.contains(&ctx.tick()) {
                                     columns.collect_tick(ctx, keys);
@@ -380,17 +387,87 @@ impl Demo {
         Ok(self.cached_barriers.get())
     }
 
-    /// Decode requested snapshot datasets in one parallel pass.
-    ///
-    /// Each full packet contains a new keyframe for the required entity state.
-    /// Therefore, the segment results are identical to one serial pass.
-    /// Return the requested `player_ticks`, `world_ticks`, and `troopers`
-    /// frames. Use one serial decode when `BOON_TICK_SEGMENTS=1` or when the
-    /// demo has one keyframe.
-    pub(super) fn build_snapshots_parallel(
+    pub(super) fn snapshot_frames(
         &self,
         wants: SnapWants,
         pred: &TickPredicate,
+        direct: bool,
+    ) -> PyResult<SnapshotFrames> {
+        let workers = parallel_segments();
+        let read = |wants: SnapWants, workers| {
+            if !wants.any() {
+                return Ok((None, None, None));
+            }
+            if direct && let TickPredicate::Set { ticks, .. } = pred {
+                return self.snapshots_at_ticks(ticks.iter().copied().collect(), wants);
+            }
+            self.build_snapshots_parallel(wants, pred, workers)
+        };
+        if !wants.troopers {
+            return read(wants, workers);
+        }
+        if workers == 1 {
+            return self.build_snapshots_parallel(wants, pred, workers);
+        }
+
+        let others = SnapWants {
+            troopers: false,
+            ..wants
+        };
+        if !others.any() {
+            return Ok((None, None, Some(self.trooper_snapshots(pred, workers)?)));
+        }
+        let tr_workers = if direct {
+            workers - 1
+        } else if wants.player_ticks && matches!(pred, TickPredicate::Set { .. }) {
+            // Sampled player snapshots also decode controllers, inventory and barriers.
+            (workers / 3).max(1)
+        } else {
+            workers / 2
+        };
+        std::thread::scope(|scope| {
+            let tr = scope.spawn(|| self.trooper_snapshots(pred, tr_workers));
+            let (pt, wt, _) = read(others, workers - tr_workers)?;
+            Ok((pt, wt, Some(tr.join().expect("trooper thread panicked")?)))
+        })
+    }
+
+    fn trooper_snapshots(&self, pred: &TickPredicate, workers: usize) -> PyResult<DataFrame> {
+        let init = self.parser.parse_init().map_err(to_py_err)?;
+        let keys = TkKeys::resolve(&init);
+        // The serial reader uses one key layout for both trooper classes. If an older
+        // schema lays them out differently, preserve that reader's full-field input.
+        let same_layout = TROOPER_CLASSES
+            .iter()
+            .filter_map(|name| init.serializers().get(name))
+            .all(|s| TkKeys::from_serializer(s) == keys);
+        let paths = TROOPER_CLASSES.map(|name| (name, TROOPER_PATHS.as_slice()));
+        let query = self
+            .parser
+            .query(if same_layout { &paths } else { &[] })
+            .map_err(to_py_err)?;
+        let parts = query
+            .collect_active_segments(
+                workers,
+                &TROOPER_CLASSES.into(),
+                |tick| pred.matches(tick),
+                |rows: &mut TrCols, tick, entity| rows.collect_entity(tick, entity, &keys),
+            )
+            .map_err(to_py_err)?;
+        let mut out = None;
+        for rows in parts {
+            append_snapshot_frame(&mut out, Some(rows.into_dataframe()?))?;
+        }
+        Ok(out.expect("a snapshot query produces at least one part"))
+    }
+
+    /// Decode player and world snapshots across keyframes, or combine all datasets
+    /// in a single continuous pass when parallel processing is disabled.
+    fn build_snapshots_parallel(
+        &self,
+        wants: SnapWants,
+        pred: &TickPredicate,
+        workers: usize,
     ) -> PyResult<SnapshotFrames> {
         let barriers = self.barrier_timeline(wants)?;
         let mut classes: Vec<&str> = Vec::new();
@@ -422,7 +499,7 @@ impl Demo {
         let filter: HashSet<&str> = classes.into_iter().collect();
 
         let offsets = self.parser.full_packet_offsets().map_err(to_py_err)?;
-        let n = parallel_segments().min(offsets.len().max(1));
+        let n = workers.min(offsets.len().max(1));
         if n <= 1 {
             let mut cols = SegSnap::default();
             self.parser
@@ -518,8 +595,7 @@ impl Demo {
         Ok(merged)
     }
 
-    /// Populate the caches for the requested snapshot datasets that aren't
-    /// already loaded, using a single parallel decode pass over the demo.
+    /// Populate the caches for the requested snapshot datasets that aren't already loaded.
     pub(super) fn ensure_snapshots(&mut self, mut wants: SnapWants) -> PyResult<()> {
         if self.cached_datasets[Dataset::PlayerTicks].is_some() {
             wants.player_ticks = false;
@@ -533,7 +609,7 @@ impl Demo {
         if !wants.any() {
             return Ok(());
         }
-        let (pt, wt, tr) = self.build_snapshots_parallel(wants, &TickPredicate::All)?;
+        let (pt, wt, tr) = self.snapshot_frames(wants, &TickPredicate::All, false)?;
         if let Some(df) = pt {
             self.cached_datasets[Dataset::PlayerTicks] = Some(df);
         }

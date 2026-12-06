@@ -215,21 +215,34 @@ pub(super) struct PtKeys {
     pub(super) boon_count: Option<u64>,
 }
 
+pub(super) const HERO_ID_PATH: &str = "m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID";
+pub(super) const PAWN_HANDLE_PATH: &str = "m_hPawn";
+pub(super) const POSITION_PAWN_PATHS: [&str; 7] = [
+    HERO_ID_PATH,
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX",
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecY",
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecZ",
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellX",
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellY",
+    "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellZ",
+];
+
 impl PtKeys {
     pub(super) fn resolve(ctx: &boon_parser::Context) -> Self {
         let pawn = ctx.serializers().get("CCitadelPlayerPawn");
         let ctrl = ctx.serializers().get("CCitadelPlayerController");
         let p = |name: &str| pawn.and_then(|s| s.resolve_field_key(name));
         let c = |name: &str| ctrl.and_then(|s| s.resolve_field_key(name));
+        let [hero_id, vec_x, vec_y, vec_z, cell_x, cell_y, cell_z] = POSITION_PAWN_PATHS.map(p);
         Self {
             steam_id: c("m_steamID"),
-            hero_id: p("m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID"),
-            vec_x: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX"),
-            vec_y: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecY"),
-            vec_z: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecZ"),
-            cell_x: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellX"),
-            cell_y: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellY"),
-            cell_z: p("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellZ"),
+            hero_id,
+            vec_x,
+            vec_y,
+            vec_z,
+            cell_x,
+            cell_y,
+            cell_z,
             camera: p("m_angClientCamera"),
             in_regen: p("m_bInRegenerationZone"),
             in_item_shop: p("m_bInItemShopZone"),
@@ -252,7 +265,7 @@ impl PtKeys {
             dmg_taken_start: p("m_sPlayerDamageTaken.m_flStartTime"),
             time_revealed: p("m_timeRevealedOnMinimapByNPC"),
             build_id: p("m_unHeroBuildID"),
-            pawn_handle: c("m_hPawn"),
+            pawn_handle: c(PAWN_HANDLE_PATH),
             health_max: c("m_PlayerDataGlobal.m_iHealthMax"),
             alive: c("m_PlayerDataGlobal.m_bAlive"),
             rebirth: c("m_PlayerDataGlobal.m_bHasRebirth"),
@@ -732,7 +745,7 @@ impl WtCols {
 }
 
 /// `troopers` field keys (on `CNPC_Trooper` / `CNPC_TrooperBoss`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct TkKeys {
     pub(super) health: Option<u64>,
     pub(super) max_health: Option<u64>,
@@ -747,25 +760,56 @@ pub(super) struct TkKeys {
     pub(super) cell_z: Option<u64>,
 }
 
+pub(super) const TROOPER_CLASSES: [&str; 2] = ["CNPC_Trooper", "CNPC_TrooperBoss"];
+pub(super) const TROOPER_PATHS: [&str; 11] = [
+    "m_iHealth",
+    "m_iMaxHealth",
+    "m_iTeamNum",
+    "m_iLane",
+    "m_lifeState",
+    POSITION_PAWN_PATHS[1],
+    POSITION_PAWN_PATHS[2],
+    POSITION_PAWN_PATHS[3],
+    POSITION_PAWN_PATHS[4],
+    POSITION_PAWN_PATHS[5],
+    POSITION_PAWN_PATHS[6],
+];
+
 impl TkKeys {
     pub(super) fn resolve(ctx: &boon_parser::Context) -> Self {
-        let s = ctx
-            .serializers()
-            .get("CNPC_Trooper")
-            .or_else(|| ctx.serializers().get("CNPC_TrooperBoss"));
-        let f = |name: &str| s.and_then(|s| s.resolve_field_key(name));
+        TROOPER_CLASSES
+            .iter()
+            .find_map(|name| ctx.serializers().get(name))
+            .map(Self::from_serializer)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn from_serializer(s: &boon_parser::Serializer) -> Self {
+        let [
+            health,
+            max_health,
+            team_num,
+            lane,
+            lifestate,
+            vec_x,
+            vec_y,
+            vec_z,
+            cell_x,
+            cell_y,
+            cell_z,
+        ] = TROOPER_PATHS.map(|path| s.resolve_field_key(path));
         Self {
-            health: f("m_iHealth"),
-            max_health: f("m_iMaxHealth"),
-            team_num: f("m_iTeamNum"),
-            lane: f("m_iLane"),
-            lifestate: f("m_lifeState"),
-            vec_x: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX"),
-            vec_y: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecY"),
-            vec_z: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecZ"),
-            cell_x: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellX"),
-            cell_y: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellY"),
-            cell_z: f("CBodyComponent.m_skeletonInstance.m_vecOrigin.m_cellZ"),
+            health,
+            max_health,
+            team_num,
+            lane,
+            lifestate,
+            vec_x,
+            vec_y,
+            vec_z,
+            cell_x,
+            cell_y,
+            cell_z,
         }
     }
 }
@@ -787,38 +831,41 @@ pub(super) struct TrCols {
 
 impl TrCols {
     pub(super) fn collect_tick(&mut self, ctx: &boon_parser::Context, k: &TkKeys) {
-        for (idx, e) in ctx.entities().iter() {
-            if !e.active {
-                continue;
+        for (_, entity) in ctx.entities().iter() {
+            if entity.active {
+                self.collect_entity(ctx.tick(), entity, k);
             }
-            let ttype = match e.class_name.as_ref() {
-                "CNPC_Trooper" => "trooper",
-                "CNPC_TrooperBoss" => "trooper_boss",
-                _ => continue,
-            };
-            let max_hp = e.get_i64(k.max_health);
-            if max_hp == 0 {
-                continue;
-            }
-            if e.get_i64(k.lifestate) != 0 {
-                continue;
-            }
-            self.tick.push(ctx.tick());
-            self.ttype.push(ttype);
-            self.team_num.push(e.get_i64(k.team_num));
-            self.lane.push(e.get_i64(k.lane));
-            self.health.push(e.get_i64(k.health));
-            self.max_health.push(max_hp);
-            let [x, y, z] = world_position(
-                e,
-                [k.cell_x, k.cell_y, k.cell_z],
-                [k.vec_x, k.vec_y, k.vec_z],
-            );
-            self.x.push(x);
-            self.y.push(y);
-            self.z.push(z);
-            self.entity_id.push(idx);
         }
+    }
+
+    pub(super) fn collect_entity(&mut self, tick: i32, e: &boon_parser::Entity, k: &TkKeys) {
+        let ttype = match e.class_name.as_ref() {
+            "CNPC_Trooper" => "trooper",
+            "CNPC_TrooperBoss" => "trooper_boss",
+            _ => return,
+        };
+        let max_hp = e.get_i64(k.max_health);
+        if max_hp == 0 {
+            return;
+        }
+        if e.get_i64(k.lifestate) != 0 {
+            return;
+        }
+        self.tick.push(tick);
+        self.ttype.push(ttype);
+        self.team_num.push(e.get_i64(k.team_num));
+        self.lane.push(e.get_i64(k.lane));
+        self.health.push(e.get_i64(k.health));
+        self.max_health.push(max_hp);
+        let [x, y, z] = world_position(
+            e,
+            [k.cell_x, k.cell_y, k.cell_z],
+            [k.vec_x, k.vec_y, k.vec_z],
+        );
+        self.x.push(x);
+        self.y.push(y);
+        self.z.push(z);
+        self.entity_id.push(e.index);
     }
 
     pub(super) fn into_dataframe(self) -> PyResult<DataFrame> {

@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::WeaponDamage,
-    id: "weapon_damage.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::WeaponDamage.v1_rule();
 
 #[derive(Debug, Default)]
 pub(crate) struct Modifiers {

@@ -9020,6 +9020,7 @@ pub enum ECitadelMatchMode {
     KECitadelMatchModeTutorial = 6,
     KECitadelMatchModeHeroLabs = 7,
     KECitadelMatchModeNewPlayerPlacement = 8,
+    KECitadelMatchModeDevMm1 = 9,
 }
 impl ECitadelMatchMode {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -9039,6 +9040,7 @@ impl ECitadelMatchMode {
             Self::KECitadelMatchModeNewPlayerPlacement => {
                 "k_ECitadelMatchMode_NewPlayerPlacement"
             }
+            Self::KECitadelMatchModeDevMm1 => "k_ECitadelMatchMode_DevMM1",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -9057,6 +9059,7 @@ impl ECitadelMatchMode {
             "k_ECitadelMatchMode_NewPlayerPlacement" => {
                 Some(Self::KECitadelMatchModeNewPlayerPlacement)
             }
+            "k_ECitadelMatchMode_DevMM1" => Some(Self::KECitadelMatchModeDevMm1),
             _ => None,
         }
     }
@@ -10231,18 +10234,6 @@ pub struct CCitadelClientMsgQuickResponse {
     pub responding_to_player_slot: ::core::option::Option<i32>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
-pub struct CCitadelClientMsgPerformanceStats {
-    #[prost(float, optional, tag = "1")]
-    pub current_game_time: ::core::option::Option<f32>,
-    #[prost(float, optional, tag = "2")]
-    pub average_fps: ::core::option::Option<f32>,
-    #[prost(float, optional, tag = "3")]
-    pub min_fps: ::core::option::Option<f32>,
-    #[prost(float, optional, tag = "4")]
-    pub max_fps: ::core::option::Option<f32>,
-}
-#[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CCitadelClientMsgChatMsg {
     #[prost(string, optional, tag = "1")]
@@ -10470,7 +10461,6 @@ pub struct CCitadelClientMsgHeroReleaseVote {
 #[repr(i32)]
 pub enum ECitadelClientMessages {
     CitadelCmMapPing = 1002,
-    CitadelCmPerformanceStats = 1003,
     CitadelCmPingWheel = 1004,
     CitadelCmChatMsg = 1005,
     CitadelCmPerfReport = 1006,
@@ -10506,7 +10496,6 @@ impl ECitadelClientMessages {
     pub fn as_str_name(&self) -> &'static str {
         match self {
             Self::CitadelCmMapPing => "CITADEL_CM_MapPing",
-            Self::CitadelCmPerformanceStats => "CITADEL_CM_PerformanceStats",
             Self::CitadelCmPingWheel => "CITADEL_CM_PingWheel",
             Self::CitadelCmChatMsg => "CITADEL_CM_ChatMsg",
             Self::CitadelCmPerfReport => "CITADEL_CM_PerfReport",
@@ -10545,7 +10534,6 @@ impl ECitadelClientMessages {
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
             "CITADEL_CM_MapPing" => Some(Self::CitadelCmMapPing),
-            "CITADEL_CM_PerformanceStats" => Some(Self::CitadelCmPerformanceStats),
             "CITADEL_CM_PingWheel" => Some(Self::CitadelCmPingWheel),
             "CITADEL_CM_ChatMsg" => Some(Self::CitadelCmChatMsg),
             "CITADEL_CM_PerfReport" => Some(Self::CitadelCmPerfReport),
@@ -24196,6 +24184,7 @@ pub enum CitadelMusicMsgType {
     KEMusicQueueKothAnnounce = 2,
     KEMusicQueueRejuvDrop = 3,
     KEMusicQueueCorruptedItemShopAnnounce = 4,
+    KEMusicQueueRejuvDrop6s = 6,
 }
 impl CitadelMusicMsgType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -24211,6 +24200,7 @@ impl CitadelMusicMsgType {
             Self::KEMusicQueueCorruptedItemShopAnnounce => {
                 "k_EMusicQueue_CorruptedItemShopAnnounce"
             }
+            Self::KEMusicQueueRejuvDrop6s => "k_EMusicQueue_RejuvDrop6s",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -24223,6 +24213,7 @@ impl CitadelMusicMsgType {
             "k_EMusicQueue_CorruptedItemShopAnnounce" => {
                 Some(Self::KEMusicQueueCorruptedItemShopAnnounce)
             }
+            "k_EMusicQueue_RejuvDrop6s" => Some(Self::KEMusicQueueRejuvDrop6s),
             _ => None,
         }
     }

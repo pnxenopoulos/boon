@@ -131,7 +131,7 @@ Use `boon::replay_inputs::UpgradeReader` for current upgrade tokens and
 at every completed tick. Set `emit=false` between selected ticks to keep
 last-seen history.
 
-Boon uses pbdems2 0.4.1. Resolve field keys from the current schema; do not
+Boon uses pbdems2 0.4.2. Resolve field keys from the current schema; do not
 store numeric field keys across parser upgrades.
 
 <a id="quick-start"></a>

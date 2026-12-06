@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-- Update `boon-proto` to `0.5.11211860+6860` for Deadlock build 6860.
+- Use pbdems2 0.4.3 for player state mask lookups and filtered replay. Position,
+  combat, ability, and zipline queries now decode only their selected fields
+  and can skip unrelated entity updates when the recording supplies their lengths.
+- Update `boon-proto` to `0.5.11308769+6897` for Deadlock build 6897.
+- Remove the upstream `CCitadelClientMsgPerformanceStats` message and
+  `ECitadelClientMessages::CitadelCmPerformanceStats` variant from the Rust bindings.
+- Parallelize `troopers` snapshots across verified keyframes, including sampled
+  ticks. Fall back to continuous replay when a restart could change a row.
 - **Rust API change:** Remove `is_high_skill_range_party` from `CsoCitadelParty`.
 - Update `futures-util` to `0.3.34` and `hyper` to `1.12.0`. Remove `pin-utils`.
 

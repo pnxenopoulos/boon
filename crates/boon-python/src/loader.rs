@@ -1,55 +1,12 @@
-use boon_parser::rift::{RIFT_COORD_SANITY, rift_lane_for};
+use boon_parser::ability_ticks::{ABILITY_PROPERTIES, AbilityTracker};
+use boon_parser::rift::RiftTracker;
 use boon_parser::world_position;
 
 use crate::*;
 
-const PAWN_HERO_PROPERTIES: &[&str] = &["m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID"];
-const ABILITY_PROPERTIES: [&str; 8] = [
-    "m_nSubclassID",
-    "m_eAbilitySlot",
-    "m_flCooldownStart",
-    "m_flCooldownEnd",
-    "m_iRemainingCharges",
-    "m_flChargeRechargeStart",
-    "m_flChargeRechargeEnd",
-    "m_hOwnerEntity",
-];
+mod columns;
 
-struct AbilityKeys {
-    subclass_id: Option<u64>,
-    slot: Option<u64>,
-    cooldown_start: Option<u64>,
-    cooldown_end: Option<u64>,
-    remaining_charges: Option<u64>,
-    recharge_start: Option<u64>,
-    recharge_end: Option<u64>,
-    owner: Option<u64>,
-}
-
-impl AbilityKeys {
-    fn resolve(serializer: Option<&boon_parser::Serializer>) -> Self {
-        let [
-            subclass_id,
-            slot,
-            cooldown_start,
-            cooldown_end,
-            remaining_charges,
-            recharge_start,
-            recharge_end,
-            owner,
-        ] = ABILITY_PROPERTIES.map(|path| serializer.and_then(|s| s.resolve_field_key(path)));
-        Self {
-            subclass_id,
-            slot,
-            cooldown_start,
-            cooldown_end,
-            remaining_charges,
-            recharge_start,
-            recharge_end,
-            owner,
-        }
-    }
-}
+const PAWN_HERO_PROPERTIES: &[&str] = &[HERO_ID_PATH];
 
 #[pymethods]
 impl Demo {
@@ -183,11 +140,7 @@ impl Demo {
             None
         };
 
-        // One-pass fast path: if everything still to load is a parallel-safe
-        // snapshot dataset (player_ticks / world_ticks / troopers), decode them
-        // together in a single parallel keyframe-segmented pass and skip the
-        // serial pass. (Each is re-keyframed at every full packet, so segmented
-        // decoding is byte-for-byte identical — verified in tests.)
+        // Snapshot-only loads do not need the event and entity-history pass below.
         let only_snapshots = !load_abilities
             && !load_kills
             && !load_damage
@@ -399,95 +352,41 @@ impl Demo {
         let mut entity_to_hero_built = false;
         let mut found_game_over: Option<(i32, i32)> = None;
         let mut found_banned_heroes: Vec<u32> = Vec::new();
-        let mut flex_ticks: Vec<i32> = Vec::new();
-        let mut flex_team_nums: Vec<i32> = Vec::new();
-        let mut ability_ticks: Vec<i32> = Vec::new();
-        let mut ability_hero_ids: Vec<i64> = Vec::new();
-        let mut ability_names: Vec<String> = Vec::new();
 
-        // ── Column vectors for ability_upgrades ──
-        let mut au_ticks: Vec<i32> = Vec::new();
-        let mut au_hero_ids: Vec<i64> = Vec::new();
-        let mut au_ability_ids: Vec<u32> = Vec::new();
-        let mut au_tier: Vec<i32> = Vec::new();
+        let mut flex_slots_cols = columns::FlexSlots::default();
+        let mut abilities_cols = columns::Abilities::default();
+        let mut ability_upgrades_cols = columns::AbilityUpgrades::default();
+        let mut chat_cols = columns::Chat::default();
+        let mut objectives_cols = columns::Objectives::default();
+        let mut mid_boss_cols = columns::MidBoss::default();
+        let mut item_purchases_cols = columns::ItemPurchases::default();
+        let mut neutrals_cols = columns::Neutrals::default();
+        let mut breakables_cols = columns::Breakables::default();
+        let mut sinners_sacrifice_cols = columns::SinnersSacrifice::default();
+        let mut stat_modifier_events_cols = columns::StatModifierEvents::default();
+        let mut active_modifiers_cols = columns::ActiveModifiers::default();
+        let mut ability_ticks_cols = columns::AbilityTicks::default();
+        let mut street_brawl_rounds_cols = columns::StreetBrawlRounds::default();
+        let mut urn_cols = columns::Urn::default();
+        let mut rift_cols = columns::Rift::default();
+
         // Change detection: (controller_entity_index, slot_index) → previous upgrade_bits
         let mut au_prev_bits: HashMap<(i32, usize), i32> = HashMap::new();
 
-        // ── Column vectors for chat ──
-        let mut chat_ticks: Vec<i32> = Vec::new();
-        let mut chat_hero_ids: Vec<i64> = Vec::new();
-        let mut chat_texts: Vec<String> = Vec::new();
-        let mut chat_types: Vec<String> = Vec::new();
-
-        // ── Column vectors for objectives (change detection) ──
-        let mut obj_tick: Vec<i32> = Vec::new();
-        let mut obj_type: Vec<String> = Vec::new();
-        let mut obj_team_num: Vec<i64> = Vec::new();
-        let mut obj_lane: Vec<i64> = Vec::new();
-        let mut obj_health: Vec<i64> = Vec::new();
-        let mut obj_max_health: Vec<i64> = Vec::new();
-        let mut obj_phase: Vec<i64> = Vec::new();
-        let mut obj_x: Vec<f32> = Vec::new();
-        let mut obj_y: Vec<f32> = Vec::new();
-        let mut obj_z: Vec<f32> = Vec::new();
-        let mut obj_entity_id: Vec<i32> = Vec::new();
-        let mut obj_entity_serial: Vec<u32> = Vec::new();
         // Key by entity lifetime, not just a reusable slot index.
         let mut obj_prev: HashMap<boon_parser::EntityId, (i64, i64, i64)> = HashMap::new();
         // Patron phase key
         let mut patron_phase_key: Option<u64> = None;
-        // ── Column vectors for mid_boss ──
-        let mut mb_ticks: Vec<i32> = Vec::new();
-        let mut mb_team_nums: Vec<i32> = Vec::new();
-        let mut mb_events: Vec<String> = Vec::new();
 
-        // ── Column vectors for item_purchases ──
-        let mut ip_ticks: Vec<i32> = Vec::new();
-        let mut ip_hero_ids: Vec<i64> = Vec::new();
-        let mut ip_steam_ids: Vec<Option<u64>> = Vec::new();
-        let mut ip_ability_ids: Vec<u32> = Vec::new();
-        let mut ip_changes: Vec<String> = Vec::new();
-
-        // ── Column vectors for neutrals (change-detected) ──
-        let mut nt_tick: Vec<i32> = Vec::new();
-        let mut nt_team_num: Vec<i64> = Vec::new();
-        let mut nt_health: Vec<i64> = Vec::new();
-        let mut nt_max_health: Vec<i64> = Vec::new();
-        let mut nt_x: Vec<f32> = Vec::new();
-        let mut nt_y: Vec<f32> = Vec::new();
-        let mut nt_z: Vec<f32> = Vec::new();
-        let mut nt_entity_id: Vec<i32> = Vec::new();
         // Change detection: entity_index → (was_alive, health, max_health, x_bits, y_bits, z_bits)
         let mut nt_prev: HashMap<i32, (bool, i64, i64, u32, u32, u32)> = HashMap::new();
 
         // ── Breakable prop terminal-leave events ──
-        let mut bk_tick: Vec<i32> = Vec::new();
-        let mut bk_event: Vec<&'static str> = Vec::new();
-        let mut bk_entity_id: Vec<i32> = Vec::new();
-        let mut bk_entity_serial: Vec<u32> = Vec::new();
-        let mut bk_subclass_id: Vec<u32> = Vec::new();
-        let mut bk_subclass_name: Vec<String> = Vec::new();
-        let mut bk_team_num: Vec<i64> = Vec::new();
-        let mut bk_x: Vec<f32> = Vec::new();
-        let mut bk_y: Vec<f32> = Vec::new();
-        let mut bk_z: Vec<f32> = Vec::new();
         let mut bk_live: HashMap<boon_parser::entity::EntityId, BreakableState> = HashMap::new();
         let mut bk_pending: HashMap<boon_parser::entity::EntityId, (i32, BreakableState)> =
             HashMap::new();
 
         // ── Sinner's Sacrifice machine lifecycle and hit events ──
-        let mut sn_tick: Vec<i32> = Vec::new();
-        let mut sn_event: Vec<&'static str> = Vec::new();
-        let mut sn_entity_id: Vec<i32> = Vec::new();
-        let mut sn_entity_serial: Vec<u32> = Vec::new();
-        let mut sn_attacker_hero_id: Vec<i64> = Vec::new();
-        let mut sn_damage: Vec<i32> = Vec::new();
-        let mut sn_health: Vec<i64> = Vec::new();
-        let mut sn_max_health: Vec<i64> = Vec::new();
-        let mut sn_team_num: Vec<i64> = Vec::new();
-        let mut sn_x: Vec<f32> = Vec::new();
-        let mut sn_y: Vec<f32> = Vec::new();
-        let mut sn_z: Vec<f32> = Vec::new();
         let mut sn_live: HashMap<boon_parser::entity::EntityId, SinnersSacrificeState> =
             HashMap::new();
         // Health changes are staged until all Damage messages for that tick
@@ -500,99 +399,19 @@ impl Demo {
         > = HashMap::new();
         let mut sn_damage_decode_error: Option<String> = None;
 
-        // ── Column vectors for stat_modifiers (event-based change detection) ──
-        let mut sm_tick: Vec<i32> = Vec::new();
-        let mut sm_hero_id: Vec<i64> = Vec::new();
-        let mut sm_stat_type: Vec<String> = Vec::new();
-        let mut sm_amount: Vec<f32> = Vec::new();
         // Change detection: (controller_entity_index, eValType) → previous summed value
         let mut sm_prev: HashMap<(i32, u32), f32> = HashMap::new();
 
-        // ── Column vectors for active_modifiers ──
-        let mut am_tick: Vec<i32> = Vec::new();
-        let mut am_hero_id: Vec<i64> = Vec::new();
-        let mut am_event: Vec<String> = Vec::new();
-        let mut am_serial: Vec<u32> = Vec::new();
-        let mut am_modifier_id: Vec<u32> = Vec::new();
-        let mut am_ability_id: Vec<u32> = Vec::new();
-        let mut am_duration: Vec<f32> = Vec::new();
-        let mut am_caster_hero_id: Vec<i64> = Vec::new();
-        let mut am_stacks: Vec<i32> = Vec::new();
-
-        // ── Column vectors for ability_ticks (entity change detection) ──
-        let mut at_tick: Vec<i32> = Vec::new();
-        let mut at_hero_id: Vec<i64> = Vec::new();
-        let mut at_ability_id: Vec<u32> = Vec::new();
-        let mut at_slot: Vec<i32> = Vec::new();
-        let mut at_cooldown_start: Vec<f32> = Vec::new();
-        let mut at_cooldown_end: Vec<f32> = Vec::new();
-        let mut at_remaining_charges: Vec<i32> = Vec::new();
-        let mut at_charge_recharge_start: Vec<f32> = Vec::new();
-        let mut at_charge_recharge_end: Vec<f32> = Vec::new();
-        // ── Column vectors for street_brawl_ticks ──
         let sbt_capacity = if load_street_brawl_ticks {
             self.total_ticks as usize
         } else {
             0
         };
-        let mut sbt_tick: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_round: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_state: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_amber_score: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_sapphire_score: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_buy_countdown: Vec<i32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_next_state_time: Vec<f32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_state_start_time: Vec<f32> = Vec::with_capacity(sbt_capacity);
-        let mut sbt_non_combat_time: Vec<f32> = Vec::with_capacity(sbt_capacity);
+        let mut street_brawl_ticks_cols = columns::StreetBrawlTicks::with_capacity(sbt_capacity);
 
-        // ── Column vectors for street_brawl_rounds ──
-        let mut sbr_round: Vec<i32> = Vec::new();
-        let mut sbr_tick: Vec<i32> = Vec::new();
-        let mut sbr_scoring_team: Vec<i32> = Vec::new();
-        let mut sbr_amber_score: Vec<i32> = Vec::new();
-        let mut sbr_sapphire_score: Vec<i32> = Vec::new();
         let mut sbr_round_counter: i32 = 0;
 
-        // ── Column vectors for urn ──
-        let mut urn_tick: Vec<i32> = Vec::new();
-        let mut urn_event: Vec<String> = Vec::new();
-        let mut urn_hero_id: Vec<i64> = Vec::new();
-        let mut urn_team_num: Vec<i64> = Vec::new();
-        let mut urn_x: Vec<f32> = Vec::new();
-        let mut urn_y: Vec<f32> = Vec::new();
-        let mut urn_z: Vec<f32> = Vec::new();
-
-        // ── Column vectors for rift ──
-        let mut rift_num: Vec<i32> = Vec::new();
-        let mut rift_announce_tick: Vec<Option<i32>> = Vec::new();
-        let mut rift_active_tick: Vec<i32> = Vec::new();
-        let mut rift_capture_tick: Vec<Option<i32>> = Vec::new();
-        let mut rift_expire_tick: Vec<Option<i32>> = Vec::new();
-        let mut rift_winning_team: Vec<Option<i32>> = Vec::new();
-        let mut rift_lane: Vec<i64> = Vec::new();
-        let mut rift_x: Vec<f32> = Vec::new();
-        let mut rift_y: Vec<f32> = Vec::new();
-        let mut rift_z: Vec<f32> = Vec::new();
-
-        // Rift lifecycle state. One row is emitted per completed Rift, when the
-        // game rules entity clears the cash-in.
-        let mut rift_counter: i32 = 0;
-        let mut rift_live = false;
-        // Tick a spawner last appeared, consumed by the next Rift that opens.
-        let mut rift_pending_announce: Option<i32> = None;
-        let mut rift_cur_announce: Option<i32> = None;
-        let mut rift_cur_active_tick: i32 = 0;
-        let mut rift_cur_capture_tick: Option<i32> = None;
-        let mut rift_cur_winning_team: Option<i32> = None;
-        let mut rift_cur_loc: [f32; 3] = [0.0; 3];
-        // m_nKothScoringTeam keeps the previous winner until the next Rift opens.
-        // Count a positive value only after the current Rift is contested (-1).
-        // This check prevents a stale winner at the Rift open tick.
-        let mut rift_seen_contested = false;
-        let mut rift_spawners_prev: std::collections::HashSet<i32> =
-            std::collections::HashSet::new();
-        let mut rift_spawners_cur: std::collections::HashSet<i32> =
-            std::collections::HashSet::new();
+        let mut rifts = RiftTracker::default();
 
         // The shared tracker supplies the effective lifecycle. Cache identity
         // for removals after the owner entity disappears or changes hero.
@@ -627,22 +446,7 @@ impl Demo {
             (boon_parser::EffectiveModifierState::default(), None)
         };
 
-        // ability_ticks: per-ability-class resolved field keys (cached on first
-        // sight of each class) and per-entity previous state for change detection.
-        #[derive(PartialEq)]
-        struct AbilState {
-            owner: u32,
-            hero_id: i64,
-            ability_id: u32,
-            slot: i32,
-            cooldown_start: f32,
-            cooldown_end: f32,
-            remaining_charges: i32,
-            recharge_start: f32,
-            recharge_end: f32,
-        }
-        let mut ability_keys_cache: HashMap<String, AbilityKeys> = HashMap::new();
-        let mut abil_prev: HashMap<boon_parser::EntityId, AbilState> = HashMap::new();
+        let mut ability_tracker = AbilityTracker::default();
 
         // Cache full carrier identity for removals after a pawn disappears.
         let mut urn_owners: HashMap<u32, (i64, [f32; 3])> = HashMap::new();
@@ -746,11 +550,6 @@ impl Demo {
         let mut sbk_state_start_time: Option<u64> = None;
         let mut sbk_non_combat_time: Option<u64> = None;
 
-        // Rift (Koth) keys, on the game rules entity
-        let mut rk_cashin_started: Option<u64> = None;
-        let mut rk_scoring_team: Option<u64> = None;
-        let mut rk_location: Option<u64> = None;
-
         // ── Single-pass callback logic (shared between both code paths) ──
         //
         // We use a macro to avoid duplicating the entity extraction code across
@@ -760,18 +559,18 @@ impl Demo {
             ($tick:expr, $event:expr, $id:expr, $attacker:expr, $damage:expr, $state:expr) => {{
                 let id = $id;
                 let state = $state;
-                sn_tick.push($tick);
-                sn_event.push($event);
-                sn_entity_id.push(id.index);
-                sn_entity_serial.push(id.serial);
-                sn_attacker_hero_id.push($attacker);
-                sn_damage.push($damage);
-                sn_health.push(state.health);
-                sn_max_health.push(state.max_health);
-                sn_team_num.push(state.team_num);
-                sn_x.push(state.x);
-                sn_y.push(state.y);
-                sn_z.push(state.z);
+                sinners_sacrifice_cols.tick.push($tick);
+                sinners_sacrifice_cols.event.push($event);
+                sinners_sacrifice_cols.entity_id.push(id.index);
+                sinners_sacrifice_cols.entity_serial.push(id.serial);
+                sinners_sacrifice_cols.attacker_hero_id.push($attacker);
+                sinners_sacrifice_cols.damage.push($damage);
+                sinners_sacrifice_cols.health.push(state.health);
+                sinners_sacrifice_cols.max_health.push(state.max_health);
+                sinners_sacrifice_cols.team_num.push(state.team_num);
+                sinners_sacrifice_cols.x.push(state.x);
+                sinners_sacrifice_cols.y.push(state.y);
+                sinners_sacrifice_cols.z.push(state.z);
             }};
         }
 
@@ -1013,14 +812,7 @@ impl Demo {
                         }
                     }
                     if load_rift {
-                        if let Some(s) = $ctx.serializers().get("CCitadelGameRulesProxy") {
-                            rk_cashin_started =
-                                s.resolve_field_key("m_pGameRules.m_timeKothCashInStarted");
-                            rk_scoring_team =
-                                s.resolve_field_key("m_pGameRules.m_nKothScoringTeam");
-                            rk_location =
-                                s.resolve_field_key("m_pGameRules.m_vKothCashInCurrentLocation");
-                        }
+                        rifts.resolve_keys($ctx);
                     }
                     if load_active_modifiers || load_urn {
                         modifier_clock = boon_parser::ModifierClock::resolve($ctx);
@@ -1035,100 +827,29 @@ impl Demo {
                         .iter()
                         .find(|(_, e)| e.class_name.as_ref() == "CCitadelGameRulesProxy")
                     {
-                        sbt_tick.push($ctx.tick());
-                        sbt_round.push(entity.get_i64(sbk_round) as i32);
-                        sbt_state.push(entity.get_i64(sbk_state) as i32);
-                        sbt_amber_score.push(entity.get_i64(sbk_amber_score) as i32);
-                        sbt_sapphire_score.push(entity.get_i64(sbk_sapphire_score) as i32);
-                        sbt_buy_countdown.push(entity.get_i64(sbk_buy_countdown) as i32);
-                        sbt_next_state_time.push(entity.get_f32(sbk_next_state_time));
-                        sbt_state_start_time.push(entity.get_f32(sbk_state_start_time));
-                        sbt_non_combat_time.push(entity.get_f32(sbk_non_combat_time));
+                        street_brawl_ticks_cols.tick.push($ctx.tick());
+                        street_brawl_ticks_cols.round.push(entity.get_i64(sbk_round) as i32);
+                        street_brawl_ticks_cols.state.push(entity.get_i64(sbk_state) as i32);
+                        street_brawl_ticks_cols.amber_score.push(entity.get_i64(sbk_amber_score) as i32);
+                        street_brawl_ticks_cols.sapphire_score.push(entity.get_i64(sbk_sapphire_score) as i32);
+                        street_brawl_ticks_cols.buy_countdown.push(entity.get_i64(sbk_buy_countdown) as i32);
+                        street_brawl_ticks_cols.next_state_time.push(entity.get_f32(sbk_next_state_time));
+                        street_brawl_ticks_cols.state_start_time.push(entity.get_f32(sbk_state_start_time));
+                        street_brawl_ticks_cols.non_combat_time.push(entity.get_f32(sbk_non_combat_time));
                     }
                 }
 
-                // ── Collect rift (Koth) lifecycle ──
-                if load_rift {
-                    // A spawner that was absent last tick announces the next
-                    // Rift. Entity indices get recycled and m_flCreateTime is not
-                    // transmitted, so presence-diffing is the only reliable way
-                    // to spot the spawn.
-                    for (idx, entity) in $ctx.entities().iter() {
-                        if entity.class_name.as_ref() == "CCitadelItemKothSpawner" {
-                            rift_spawners_cur.insert(idx);
-                            if !rift_spawners_prev.contains(&idx) && !rift_live {
-                                rift_pending_announce = Some($ctx.tick());
-                            }
-                        }
-                    }
-                    std::mem::swap(&mut rift_spawners_prev, &mut rift_spawners_cur);
-                    rift_spawners_cur.clear();
-
-                    if let Some((_, entity)) = $ctx
-                        .entities()
-                        .iter()
-                        .find(|(_, e)| e.class_name.as_ref() == "CCitadelGameRulesProxy")
-                    {
-                        // m_timeKothCashInStarted holds a real GameTime_t while a
-                        // Rift is contestable and 0 otherwise. It is also re-armed
-                        // mid-Rift (resetting the give-up timer), so only the
-                        // 0 -> non-zero edge marks the start.
-                        let cashin_started = entity.get_f32(rk_cashin_started);
-                        let live = cashin_started > 0.0 && cashin_started.is_finite();
-                        let scoring_team = entity.get_i64(rk_scoring_team) as i32;
-
-                        if live && !rift_live {
-                            rift_live = true;
-                            rift_cur_announce = rift_pending_announce.take();
-                            rift_cur_active_tick = $ctx.tick();
-                            rift_cur_capture_tick = None;
-                            rift_cur_winning_team = None;
-                            rift_cur_loc = [0.0; 3];
-                            rift_seen_contested = scoring_team <= 0;
-                        }
-
-                        if rift_live {
-                            // Only read the location while the cash-in is still
-                            // live: it is cleared to FLT_MAX on the same tick the
-                            // Rift resolves, which would otherwise overwrite the
-                            // real position just before the row is emitted.
-                            if live {
-                                let loc = entity.get_vector3(rk_location);
-                                if loc != [0.0; 3]
-                                    && loc.iter().all(|c| c.abs() < RIFT_COORD_SANITY)
-                                {
-                                    rift_cur_loc = loc;
-                                }
-                            }
-                            if scoring_team <= 0 {
-                                rift_seen_contested = true;
-                            } else if rift_seen_contested && rift_cur_capture_tick.is_none() {
-                                rift_cur_capture_tick = Some($ctx.tick());
-                                rift_cur_winning_team = Some(scoring_team);
-                            }
-                        }
-
-                        if !live && rift_live {
-                            rift_live = false;
-                            rift_counter += 1;
-                            rift_num.push(rift_counter);
-                            rift_announce_tick.push(rift_cur_announce);
-                            rift_active_tick.push(rift_cur_active_tick);
-                            rift_capture_tick.push(rift_cur_capture_tick);
-                            // No winner by the time the Rift clears => it timed
-                            // out (see m_timeKothGiveUp).
-                            rift_expire_tick.push(if rift_cur_capture_tick.is_none() {
-                                Some($ctx.tick())
-                            } else {
-                                None
-                            });
-                            rift_winning_team.push(rift_cur_winning_team);
-                            rift_lane.push(rift_lane_for(rift_cur_loc[0], rift_cur_loc[1]));
-                            rift_x.push(rift_cur_loc[0]);
-                            rift_y.push(rift_cur_loc[1]);
-                            rift_z.push(rift_cur_loc[2]);
-                        }
-                    }
+                if load_rift && let Some(row) = rifts.update($ctx) {
+                    rift_cols.rift_num.push(row.rift_num);
+                    rift_cols.announce_tick.push(row.announce_tick);
+                    rift_cols.active_tick.push(row.active_tick);
+                    rift_cols.capture_tick.push(row.capture_tick);
+                    rift_cols.expire_tick.push(row.expire_tick);
+                    rift_cols.winning_team.push(row.winning_team);
+                    rift_cols.lane.push(row.lane);
+                    rift_cols.x.push(row.x);
+                    rift_cols.y.push(row.y);
+                    rift_cols.z.push(row.z);
                 }
 
                 // ── Build entity_to_hero map (for kills/damage/mid_boss resolution) ──
@@ -1200,10 +921,10 @@ impl Demo {
                             if upgrade_bits != prev {
                                 au_prev_bits.insert(key, upgrade_bits);
                                 if upgrade_bits > prev {
-                                    au_ticks.push($ctx.tick());
-                                    au_hero_ids.push(hero_id);
-                                    au_ability_ids.push(ability_id);
-                                    au_tier.push(upgrade_bits.count_ones() as i32 - 1);
+                                    ability_upgrades_cols.tick.push($ctx.tick());
+                                    ability_upgrades_cols.hero_id.push(hero_id);
+                                    ability_upgrades_cols.ability_id.push(ability_id);
+                                    ability_upgrades_cols.tier.push(upgrade_bits.count_ones() as i32 - 1);
                                 }
                             }
                         }
@@ -1240,19 +961,19 @@ impl Demo {
                         };
                         if changed {
                             obj_prev.insert(id, cur);
-                            obj_tick.push($ctx.tick());
-                            obj_type.push(otype.to_string());
-                            obj_team_num.push(entity.get_i64(team_key));
-                            obj_lane.push(entity.get_i64(lane_key));
-                            obj_health.push(hp);
-                            obj_max_health.push(max_hp);
-                            obj_phase.push(phase);
+                            objectives_cols.tick.push($ctx.tick());
+                            objectives_cols.objective_type.push(otype.to_string());
+                            objectives_cols.team_num.push(entity.get_i64(team_key));
+                            objectives_cols.lane.push(entity.get_i64(lane_key));
+                            objectives_cols.health.push(hp);
+                            objectives_cols.max_health.push(max_hp);
+                            objectives_cols.phase.push(phase);
                             let [ox, oy, oz] = world_position(entity, cell_keys, offset_keys);
-                            obj_x.push(ox);
-                            obj_y.push(oy);
-                            obj_z.push(oz);
-                            obj_entity_id.push(idx);
-                            obj_entity_serial.push(id.serial);
+                            objectives_cols.x.push(ox);
+                            objectives_cols.y.push(oy);
+                            objectives_cols.z.push(oz);
+                            objectives_cols.entity_id.push(idx);
+                            objectives_cols.entity_serial.push(id.serial);
                         }
 
                     }
@@ -1296,10 +1017,10 @@ impl Demo {
                             let prev = sm_prev.get(&key).copied().unwrap_or(0.0);
                             if (*total - prev).abs() > f32::EPSILON {
                                 sm_prev.insert(key, *total);
-                                sm_tick.push($ctx.tick());
-                                sm_hero_id.push(hero_id);
-                                sm_stat_type.push(decoded.kind.name().to_string());
-                                sm_amount.push((*total - prev) * decoded.value_scale);
+                                stat_modifier_events_cols.tick.push($ctx.tick());
+                                stat_modifier_events_cols.hero_id.push(hero_id);
+                                stat_modifier_events_cols.stat_type.push(decoded.kind.name().to_string());
+                                stat_modifier_events_cols.amount.push((*total - prev) * decoded.value_scale);
                             }
                         }
                     }
@@ -1317,15 +1038,15 @@ impl Demo {
                         let serial = change.serial;
                         if change.kind == boon_parser::ModifierChangeKind::Removed {
                             if let Some(cached) = am_prev.remove(&serial) {
-                                am_tick.push($ctx.tick());
-                                am_hero_id.push(cached.hero_id);
-                                am_event.push("removed".to_string());
-                                am_serial.push(serial);
-                                am_modifier_id.push(cached.modifier_id);
-                                am_ability_id.push(cached.ability_id);
-                                am_duration.push(cached.duration);
-                                am_caster_hero_id.push(cached.caster_hero_id);
-                                am_stacks.push(cached.stacks);
+                                active_modifiers_cols.tick.push($ctx.tick());
+                                active_modifiers_cols.hero_id.push(cached.hero_id);
+                                active_modifiers_cols.event.push("removed".to_string());
+                                active_modifiers_cols.serial.push(serial);
+                                active_modifiers_cols.modifier_id.push(cached.modifier_id);
+                                active_modifiers_cols.ability_id.push(cached.ability_id);
+                                active_modifiers_cols.duration.push(cached.duration);
+                                active_modifiers_cols.caster_hero_id.push(cached.caster_hero_id);
+                                active_modifiers_cols.stacks.push(cached.stacks);
                             }
                             continue;
                         }
@@ -1354,15 +1075,15 @@ impl Demo {
 
                         match am_prev.entry(serial) {
                             std::collections::hash_map::Entry::Vacant(entry) => {
-                                am_tick.push($ctx.tick());
-                                am_hero_id.push(hero_id);
-                                am_event.push("applied".to_string());
-                                am_serial.push(serial);
-                                am_modifier_id.push(modifier_id);
-                                am_ability_id.push(ability_id);
-                                am_duration.push(duration);
-                                am_caster_hero_id.push(caster_hero_id);
-                                am_stacks.push(stacks);
+                                active_modifiers_cols.tick.push($ctx.tick());
+                                active_modifiers_cols.hero_id.push(hero_id);
+                                active_modifiers_cols.event.push("applied".to_string());
+                                active_modifiers_cols.serial.push(serial);
+                                active_modifiers_cols.modifier_id.push(modifier_id);
+                                active_modifiers_cols.ability_id.push(ability_id);
+                                active_modifiers_cols.duration.push(duration);
+                                active_modifiers_cols.caster_hero_id.push(caster_hero_id);
+                                active_modifiers_cols.stacks.push(stacks);
                                 entry.insert(CachedMod {
                                     hero_id,
                                     modifier_id,
@@ -1393,25 +1114,25 @@ impl Demo {
                                     // A retained serial can follow a hero swap. Close the
                                     // old hero's lifetime before opening the new one.
                                     if hero_changed {
-                                        am_tick.push($ctx.tick());
-                                        am_hero_id.push(cached.hero_id);
-                                        am_event.push("removed".to_string());
-                                        am_serial.push(serial);
-                                        am_modifier_id.push(cached.modifier_id);
-                                        am_ability_id.push(cached.ability_id);
-                                        am_duration.push(cached.duration);
-                                        am_caster_hero_id.push(cached.caster_hero_id);
-                                        am_stacks.push(cached.stacks);
+                                        active_modifiers_cols.tick.push($ctx.tick());
+                                        active_modifiers_cols.hero_id.push(cached.hero_id);
+                                        active_modifiers_cols.event.push("removed".to_string());
+                                        active_modifiers_cols.serial.push(serial);
+                                        active_modifiers_cols.modifier_id.push(cached.modifier_id);
+                                        active_modifiers_cols.ability_id.push(cached.ability_id);
+                                        active_modifiers_cols.duration.push(cached.duration);
+                                        active_modifiers_cols.caster_hero_id.push(cached.caster_hero_id);
+                                        active_modifiers_cols.stacks.push(cached.stacks);
                                     }
-                                    am_tick.push($ctx.tick());
-                                    am_hero_id.push(hero_id);
-                                    am_event.push(if hero_changed { "applied" } else { "changed" }.to_string());
-                                    am_serial.push(serial);
-                                    am_modifier_id.push(modifier_id);
-                                    am_ability_id.push(ability_id);
-                                    am_duration.push(duration);
-                                    am_caster_hero_id.push(caster_hero_id);
-                                    am_stacks.push(stacks);
+                                    active_modifiers_cols.tick.push($ctx.tick());
+                                    active_modifiers_cols.hero_id.push(hero_id);
+                                    active_modifiers_cols.event.push(if hero_changed { "applied" } else { "changed" }.to_string());
+                                    active_modifiers_cols.serial.push(serial);
+                                    active_modifiers_cols.modifier_id.push(modifier_id);
+                                    active_modifiers_cols.ability_id.push(ability_id);
+                                    active_modifiers_cols.duration.push(duration);
+                                    active_modifiers_cols.caster_hero_id.push(caster_hero_id);
+                                    active_modifiers_cols.stacks.push(stacks);
                                     *cached = CachedMod {
                                         hero_id,
                                         modifier_id,
@@ -1426,69 +1147,18 @@ impl Demo {
                         }
                     }
                 }
-                // ── Collect ability_ticks (entity change detection on cooldown/charges) ──
-                //
-                // Each ability is its own entity (one networked class per ability).
-                // We walk the decoded ability entities each tick, read their
-                // cooldown/charge fields, and emit a row only when an ability's
-                // state changes (change-only, like active_modifiers). Field keys
-                // differ per ability class, so they are resolved once per class and
-                // cached. Owner -> hero comes from m_hOwnerEntity (the pawn).
                 if load_ability_ticks {
-                    for change in $ctx.entities().entity_changes() {
-                        if change.kind == boon_parser::EntityChangeKind::Deleted {
-                            abil_prev.remove(&change.id());
-                        }
-                    }
-                    // Only entities this tick changed: an ability's cooldown/charge
-                    // state can only change on a tick it was updated.
-                    for &idx in $ctx.entities().updated_indices() {
-                        let Some(entity) = $ctx.entities().get(idx) else {
-                            continue;
-                        };
-                        if !entity.class_name.contains("Ability") {
-                            continue;
-                        }
-                        if !ability_keys_cache.contains_key(entity.class_name.as_ref()) {
-                            let s = $ctx.serializers().get(&entity.class_name);
-                            let ak = AbilityKeys::resolve(s);
-                            ability_keys_cache.insert(entity.class_name.to_string(), ak);
-                        }
-                        let keys = &ability_keys_cache[entity.class_name.as_ref()];
-                        // Capability gate: real abilities expose cooldown + charges.
-                        if keys.cooldown_end.is_none() || keys.remaining_charges.is_none() {
-                            continue;
-                        }
-                        let Some(owner) = entity.get_handle(keys.owner) else { continue };
-                let hero_id = $ctx.entities().get_by_handle(owner)
-                    .filter(|pawn| pawn.class_name.as_ref() == "CCitadelPlayerPawn")
-                    .map_or(0, |pawn| pawn.get_i64(pk_hero_id));
-                if hero_id == 0 { continue; }
-                let state = AbilState {
-                    owner,
-                    hero_id,
-                    ability_id: entity.get_u32(keys.subclass_id),
-                    slot: entity.get_i64(keys.slot) as i32,
-                            cooldown_start: entity.get_f32(keys.cooldown_start),
-                            cooldown_end: entity.get_f32(keys.cooldown_end),
-                            remaining_charges: entity.get_i64(keys.remaining_charges) as i32,
-                            recharge_start: entity.get_f32(keys.recharge_start),
-                            recharge_end: entity.get_f32(keys.recharge_end),
-                        };
-                        let changed = abil_prev.get(&entity.id()).map(|p| *p != state).unwrap_or(true);
-                        if changed {
-                            at_tick.push($ctx.tick());
-                            at_hero_id.push(hero_id);
-                            at_ability_id.push(entity.get_u32(keys.subclass_id));
-                            at_slot.push(entity.get_i64(keys.slot) as i32);
-                            at_cooldown_start.push(state.cooldown_start);
-                            at_cooldown_end.push(state.cooldown_end);
-                            at_remaining_charges.push(state.remaining_charges);
-                            at_charge_recharge_start.push(state.recharge_start);
-                            at_charge_recharge_end.push(state.recharge_end);
-                            abil_prev.insert(entity.id(), state);
-                        }
-                    }
+                    ability_tracker.update($ctx, pk_hero_id, |row| {
+                        ability_ticks_cols.tick.push($ctx.tick());
+                        ability_ticks_cols.hero_id.push(row.hero_id);
+                        ability_ticks_cols.ability_id.push(row.ability_id);
+                        ability_ticks_cols.slot.push(row.slot);
+                        ability_ticks_cols.cooldown_start.push(row.cooldown_start);
+                        ability_ticks_cols.cooldown_end.push(row.cooldown_end);
+                        ability_ticks_cols.remaining_charges.push(row.remaining_charges);
+                        ability_ticks_cols.charge_recharge_start.push(row.recharge_start);
+                        ability_ticks_cols.charge_recharge_end.push(row.recharge_end);
+                    });
                 }
 
                 // ── Collect urn carrier and delivery-point transitions ──
@@ -1536,22 +1206,22 @@ impl Demo {
                         if change.kind != boon_parser::urn::UrnEventKind::PickedUp {
                             urn_owners.remove(&change.parent);
                         }
-                        urn_tick.push($ctx.tick());
-                        urn_event.push(change.kind.as_str().to_owned());
-                        urn_hero_id.push(hero_id);
-                        urn_team_num.push(0);
-                        urn_x.push(position[0]);
-                        urn_y.push(position[1]);
-                        urn_z.push(position[2]);
+                        urn_cols.tick.push($ctx.tick());
+                        urn_cols.event.push(change.kind.as_str().to_owned());
+                        urn_cols.hero_id.push(hero_id);
+                        urn_cols.team_num.push(0);
+                        urn_cols.x.push(position[0]);
+                        urn_cols.y.push(position[1]);
+                        urn_cols.z.push(position[2]);
                     }
                     for (event, team, position) in trigger_events {
-                        urn_tick.push($ctx.tick());
-                        urn_event.push(event.to_owned());
-                        urn_hero_id.push(0);
-                        urn_team_num.push(team);
-                        urn_x.push(position[0]);
-                        urn_y.push(position[1]);
-                        urn_z.push(position[2]);
+                        urn_cols.tick.push($ctx.tick());
+                        urn_cols.event.push(event.to_owned());
+                        urn_cols.hero_id.push(0);
+                        urn_cols.team_num.push(team);
+                        urn_cols.x.push(position[0]);
+                        urn_cols.y.push(position[1]);
+                        urn_cols.z.push(position[2]);
                     }
                 }
 
@@ -1588,14 +1258,14 @@ impl Demo {
                         if changed {
                             nt_prev.insert(idx, cur);
                             if alive {
-                                nt_tick.push($ctx.tick());
-                                nt_team_num.push(entity.get_i64(ntk_team_num));
-                                nt_health.push(hp);
-                                nt_max_health.push(max_hp);
-                                nt_x.push(x);
-                                nt_y.push(y);
-                                nt_z.push(z);
-                                nt_entity_id.push(idx);
+                                neutrals_cols.tick.push($ctx.tick());
+                                neutrals_cols.team_num.push(entity.get_i64(ntk_team_num));
+                                neutrals_cols.health.push(hp);
+                                neutrals_cols.max_health.push(max_hp);
+                                neutrals_cols.x.push(x);
+                                neutrals_cols.y.push(y);
+                                neutrals_cols.z.push(z);
+                                neutrals_cols.entity_id.push(idx);
                             }
                         }
                     }
@@ -1766,9 +1436,8 @@ impl Demo {
         // ── Run the parse pass ──
         if need_events {
             py.detach(|| {
-                self.parser.run_to_end_with_properties(
+                self.parser.query(&properties)?.run_to_end(
                     &class_filter,
-                    &properties,
                     Some(&event_types),
                     |ctx, events| {
                         collect_entity_data!(ctx);
@@ -1895,8 +1564,8 @@ impl Demo {
                                         event.payload.as_slice(),
                                     )
                             {
-                                flex_ticks.push(event.tick);
-                                flex_team_nums.push(msg.team_number.unwrap_or(0));
+                                flex_slots_cols.tick.push(event.tick);
+                                flex_slots_cols.team_num.push(msg.team_number.unwrap_or(0));
                             }
                             // Collect ImportantAbilityUsed events (msg_type 365)
                             if load_abilities
@@ -1909,9 +1578,9 @@ impl Demo {
                             let hero_id = boon_parser::protobuf_handle_index(msg.player)
                                 .and_then(|i| entity_to_hero.get(&i).copied())
                                 .unwrap_or(0);
-                            ability_ticks.push(event.tick);
-                            ability_hero_ids.push(hero_id);
-                            ability_names.push(msg.ability_name.unwrap_or_default());
+                            abilities_cols.tick.push(event.tick);
+                            abilities_cols.hero_id.push(hero_id);
+                            abilities_cols.ability.push(msg.ability_name.unwrap_or_default());
                         }
                             // Collect AbilitiesChanged events (msg_type 309) for item_purchases
                             if load_item_purchases
@@ -1947,11 +1616,11 @@ impl Demo {
                                         _ => None,
                                     })
                                     .filter(|&id| id != 0);
-                                ip_ticks.push(event.tick);
-                                ip_hero_ids.push(hero_id);
-                                ip_steam_ids.push(steam_id);
-                                ip_ability_ids.push(ability_id);
-                                ip_changes.push(change.to_string());
+                                item_purchases_cols.tick.push(event.tick);
+                                item_purchases_cols.hero_id.push(hero_id);
+                                item_purchases_cols.steam_id.push(steam_id);
+                                item_purchases_cols.ability_id.push(ability_id);
+                                item_purchases_cols.change.push(change.to_string());
                             }
                             // Collect ChatMsg events (msg_type 314)
                             if load_chat
@@ -1970,17 +1639,17 @@ impl Demo {
                                 } else {
                                     "team"
                                 };
-                                chat_ticks.push(event.tick);
-                                chat_hero_ids.push(hero_id);
-                                chat_texts.push(msg.text.unwrap_or_default());
-                                chat_types.push(chat_type.to_string());
+                                chat_cols.tick.push(event.tick);
+                                chat_cols.hero_id.push(hero_id);
+                                chat_cols.text.push(msg.text.unwrap_or_default());
+                                chat_cols.chat_type.push(chat_type.to_string());
                             }
                             // Collect mid_boss lifecycle events
                             if load_mid_boss {
                                 if event.msg_type == Msg::KEUserMsgMidBossSpawned as u32 {
-                                    mb_ticks.push(event.tick);
-                                    mb_team_nums.push(0);
-                                    mb_events.push("spawned".to_string());
+                                    mid_boss_cols.tick.push(event.tick);
+                                    mid_boss_cols.team_num.push(0);
+                                    mid_boss_cols.event.push("spawned".to_string());
                                 }
                                 if event.msg_type == Msg::KEUserMsgBossKilled as u32
                                     && let Ok(msg) =
@@ -1990,9 +1659,9 @@ impl Demo {
                                     && msg.entity_killed_class.unwrap_or(0) == 8
                                 // mid_boss entity class
                                 {
-                                    mb_ticks.push(event.tick);
-                                    mb_team_nums.push(msg.objective_team.unwrap_or(0));
-                                    mb_events.push("killed".to_string());
+                                    mid_boss_cols.tick.push(event.tick);
+                                    mid_boss_cols.team_num.push(msg.objective_team.unwrap_or(0));
+                                    mid_boss_cols.event.push("killed".to_string());
                                 }
                                 if event.msg_type == Msg::KEUserMsgRejuvStatus as u32
                                     && let Ok(msg) =
@@ -2007,9 +1676,9 @@ impl Demo {
                                         8 => "expired",   // rejuv buff expired
                                         _ => "unknown",
                                     };
-                                    mb_ticks.push(event.tick);
-                                    mb_team_nums.push(msg.user_team.unwrap_or(0));
-                                    mb_events.push(event_name.to_string());
+                                    mid_boss_cols.tick.push(event.tick);
+                                    mid_boss_cols.team_num.push(msg.user_team.unwrap_or(0));
+                                    mid_boss_cols.event.push(event_name.to_string());
                                 }
                             }
                             // Collect StreetBrawlScoring events (msg_type 362)
@@ -2021,11 +1690,17 @@ impl Demo {
                                     )
                             {
                                 sbr_round_counter += 1;
-                                sbr_round.push(sbr_round_counter);
-                                sbr_tick.push(event.tick);
-                                sbr_scoring_team.push(msg.scoring_team.unwrap_or(0));
-                                sbr_amber_score.push(msg.amber_score.unwrap_or(0));
-                                sbr_sapphire_score.push(msg.sapphire_score.unwrap_or(0));
+                                street_brawl_rounds_cols.round.push(sbr_round_counter);
+                                street_brawl_rounds_cols.tick.push(event.tick);
+                                street_brawl_rounds_cols
+                                    .scoring_team
+                                    .push(msg.scoring_team.unwrap_or(0));
+                                street_brawl_rounds_cols
+                                    .amber_score
+                                    .push(msg.amber_score.unwrap_or(0));
+                                street_brawl_rounds_cols
+                                    .sapphire_score
+                                    .push(msg.sapphire_score.unwrap_or(0));
                             }
                         }
                     },
@@ -2034,14 +1709,11 @@ impl Demo {
             .map_err(to_py_err)?;
         } else {
             py.detach(|| {
-                self.parser.run_to_end_with_properties(
-                    &class_filter,
-                    &properties,
-                    None,
-                    |ctx, _| {
+                self.parser
+                    .query(&properties)?
+                    .run_to_end(&class_filter, None, |ctx, _| {
                         collect_entity_data!(ctx);
-                    },
-                )
+                    })
             })
             .map_err(to_py_err)?;
         }
@@ -2069,21 +1741,21 @@ impl Demo {
             let mut breaks: Vec<_> = bk_pending.into_iter().collect();
             breaks.sort_unstable_by_key(|(id, (tick, _))| (*tick, id.index, id.serial));
             for (id, (tick, state)) in breaks {
-                bk_tick.push(tick);
-                bk_event.push("broken");
-                bk_entity_id.push(id.index);
-                bk_entity_serial.push(id.serial);
-                bk_subclass_id.push(state.subclass_id);
-                bk_subclass_name.push(
+                breakables_cols.tick.push(tick);
+                breakables_cols.event.push("broken");
+                breakables_cols.entity_id.push(id.index);
+                breakables_cols.entity_serial.push(id.serial);
+                breakables_cols.subclass_id.push(state.subclass_id);
+                breakables_cols.subclass_name.push(
                     breakable_names
                         .get(&state.subclass_id)
                         .map_or("BREAKABLE_NOT_FOUND", String::as_str)
                         .to_owned(),
                 );
-                bk_team_num.push(state.team_num);
-                bk_x.push(state.x);
-                bk_y.push(state.y);
-                bk_z.push(state.z);
+                breakables_cols.team_num.push(state.team_num);
+                breakables_cols.x.push(state.x);
+                breakables_cols.y.push(state.y);
+                breakables_cols.z.push(state.z);
             }
         }
 
@@ -2092,29 +1764,21 @@ impl Demo {
         if load_kills {
             // Decode raw kill events and resolve entity indices to hero IDs
             let n = raw_kill_events.len();
-            let mut kill_tick: Vec<i32> = Vec::with_capacity(n);
-            let mut victim_hero_id: Vec<i64> = Vec::with_capacity(n);
-            let mut attacker_hero_id: Vec<i64> = Vec::with_capacity(n);
-            let mut assister_builder = ListPrimitiveChunkedBuilder::<Int64Type>::new(
-                "assister_hero_ids".into(),
-                n,
-                4,
-                DataType::Int64,
-            );
+            let mut kills_cols = columns::Kills::with_capacity(n);
 
             for raw in &raw_kill_events {
                 let msg = raw.message.as_ref().map_err(|e| {
                     DemoMessageError::new_err(format!("Failed to decode HeroKilled event: {e}"))
                 })?;
 
-                kill_tick.push(raw.tick);
-                victim_hero_id.push(
+                kills_cols.tick.push(raw.tick);
+                kills_cols.victim_hero_id.push(
                     entity_to_hero
                         .get(&msg.entindex_victim.unwrap_or(-1))
                         .copied()
                         .unwrap_or(0),
                 );
-                attacker_hero_id.push(
+                kills_cols.attacker_hero_id.push(
                     entity_to_hero
                         .get(&msg.entindex_attacker.unwrap_or(-1))
                         .copied()
@@ -2126,337 +1790,124 @@ impl Demo {
                     .iter()
                     .filter_map(|idx| entity_to_hero.get(idx).copied())
                     .collect();
-                assister_builder.append_slice(&assister_ids);
+                kills_cols.assister_hero_ids.append_slice(&assister_ids);
             }
 
-            let assister_series = assister_builder.finish().into_column();
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), kill_tick),
-                Column::new("victim_hero_id".into(), victim_hero_id),
-                Column::new("attacker_hero_id".into(), attacker_hero_id),
-                assister_series,
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Kills] = Some(df);
+            kills_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_damage {
             // Build damage rows with the hero identities captured at each event.
             let n = raw_damage_events.len();
-            let mut dmg_tick: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_damage: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_pre_damage: Vec<f32> = Vec::with_capacity(n);
-            let mut dmg_victim_hero_id: Vec<i64> = Vec::with_capacity(n);
-            let mut dmg_attacker_hero_id: Vec<i64> = Vec::with_capacity(n);
-            let mut dmg_victim_health_new: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_hitgroup_id: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_crit_damage: Vec<f32> = Vec::with_capacity(n);
-            let mut dmg_attacker_class: Vec<u32> = Vec::with_capacity(n);
-            let mut dmg_victim_class: Vec<u32> = Vec::with_capacity(n);
-            let mut dmg_victim_entity_id: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_ability_id: Vec<u32> = Vec::with_capacity(n);
-            let mut dmg_type: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_citadel_type: Vec<i32> = Vec::with_capacity(n);
-            let mut dmg_flags: Vec<u64> = Vec::with_capacity(n);
-            let mut dmg_is_melee: Vec<bool> = Vec::with_capacity(n);
-            let mut dmg_melee_type: Vec<Option<&'static str>> = Vec::with_capacity(n);
-            let mut dmg_absorbed: Vec<Option<f32>> = Vec::with_capacity(n);
-            let mut dmg_shield_new: Vec<Option<i32>> = Vec::with_capacity(n);
-            let mut dmg_shield_max: Vec<Option<i32>> = Vec::with_capacity(n);
-            let mut dmg_server_tick: Vec<Option<i32>> = Vec::with_capacity(n);
+            let mut damage_cols = columns::Damage::with_capacity(n);
 
             for raw in &raw_damage_events {
                 let msg = raw.event.message.as_ref().map_err(|e| {
                     DemoMessageError::new_err(format!("Failed to decode Damage event: {e}"))
                 })?;
 
-                dmg_tick.push(raw.event.tick);
-                dmg_damage.push(msg.damage.unwrap_or(0));
-                dmg_pre_damage.push(msg.pre_damage.unwrap_or(0.0));
-                dmg_victim_entity_id.push(msg.entindex_victim.unwrap_or(-1));
-                dmg_victim_hero_id.push(raw.victim_hero_id);
-                dmg_attacker_hero_id.push(raw.attacker_hero_id);
-                dmg_victim_health_new.push(msg.victim_health_new.unwrap_or(0));
-                dmg_hitgroup_id.push(msg.hitgroup_id.unwrap_or(0));
-                dmg_crit_damage.push(msg.crit_damage.unwrap_or(0.0));
-                dmg_attacker_class.push(msg.attacker_class.unwrap_or(0));
-                dmg_victim_class.push(msg.victim_class.unwrap_or(0));
+                damage_cols.tick.push(raw.event.tick);
+                damage_cols.damage.push(msg.damage.unwrap_or(0));
+                damage_cols.pre_damage.push(msg.pre_damage.unwrap_or(0.0));
+                damage_cols
+                    .victim_entity_id
+                    .push(msg.entindex_victim.unwrap_or(-1));
+                damage_cols.victim_hero_id.push(raw.victim_hero_id);
+                damage_cols.attacker_hero_id.push(raw.attacker_hero_id);
+                damage_cols
+                    .victim_health_new
+                    .push(msg.victim_health_new.unwrap_or(0));
+                damage_cols.hitgroup_id.push(msg.hitgroup_id.unwrap_or(0));
+                damage_cols.crit_damage.push(msg.crit_damage.unwrap_or(0.0));
+                damage_cols
+                    .attacker_class
+                    .push(msg.attacker_class.unwrap_or(0));
+                damage_cols.victim_class.push(msg.victim_class.unwrap_or(0));
                 let ability_id = msg.ability_id.unwrap_or(0);
                 let citadel_type = msg.citadel_type.unwrap_or(0);
                 let damage_flags = msg.flags.unwrap_or(0);
                 let (is_melee, melee_type) = classify_melee_damage(citadel_type, damage_flags);
-                dmg_ability_id.push(ability_id);
-                dmg_type.push(msg.r#type.unwrap_or(0));
-                dmg_citadel_type.push(citadel_type);
-                dmg_flags.push(damage_flags);
-                dmg_is_melee.push(is_melee);
-                dmg_melee_type.push(melee_type);
-                dmg_absorbed.push(msg.damage_absorbed);
-                dmg_shield_new.push(msg.victim_shield_new);
-                dmg_shield_max.push(msg.victim_shield_max);
-                dmg_server_tick.push(msg.server_tick);
+                damage_cols.ability_id.push(ability_id);
+                damage_cols.damage_type.push(msg.r#type.unwrap_or(0));
+                damage_cols.citadel_type.push(citadel_type);
+                damage_cols.damage_flags.push(damage_flags);
+                damage_cols.is_melee.push(is_melee);
+                damage_cols.melee_type.push(melee_type);
+                damage_cols.damage_absorbed.push(msg.damage_absorbed);
+                damage_cols.victim_shield_new.push(msg.victim_shield_new);
+                damage_cols.victim_shield_max.push(msg.victim_shield_max);
+                damage_cols.server_tick.push(msg.server_tick);
             }
 
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), dmg_tick),
-                Column::new("damage".into(), dmg_damage),
-                Column::new("pre_damage".into(), dmg_pre_damage),
-                Column::new("victim_hero_id".into(), dmg_victim_hero_id),
-                Column::new("attacker_hero_id".into(), dmg_attacker_hero_id),
-                Column::new("victim_health_new".into(), dmg_victim_health_new),
-                Column::new("hitgroup_id".into(), dmg_hitgroup_id),
-                Column::new("crit_damage".into(), dmg_crit_damage),
-                Column::new("attacker_class".into(), dmg_attacker_class),
-                Column::new("victim_class".into(), dmg_victim_class),
-                Column::new("victim_entity_id".into(), dmg_victim_entity_id),
-                Column::new("ability_id".into(), dmg_ability_id),
-                Column::new("damage_type".into(), dmg_type),
-                Column::new("citadel_type".into(), dmg_citadel_type),
-                Column::new("damage_flags".into(), dmg_flags),
-                Column::new("is_melee".into(), dmg_is_melee),
-                Column::new("melee_type".into(), dmg_melee_type),
-                Column::new("damage_absorbed".into(), dmg_absorbed),
-                Column::new("victim_shield_new".into(), dmg_shield_new),
-                Column::new("victim_shield_max".into(), dmg_shield_max),
-                Column::new("server_tick".into(), dmg_server_tick),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Damage] = Some(df);
+            damage_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_abilities {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), ability_ticks),
-                Column::new("hero_id".into(), ability_hero_ids),
-                Column::new("ability".into(), ability_names),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Abilities] = Some(df);
+            abilities_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_flex_slots {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), flex_ticks),
-                Column::new("team_num".into(), flex_team_nums),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::FlexSlots] = Some(df);
+            flex_slots_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_ability_upgrades {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), au_ticks),
-                Column::new("hero_id".into(), au_hero_ids),
-                Column::new("ability_id".into(), au_ability_ids),
-                Column::new("tier".into(), au_tier),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::AbilityUpgrades] = Some(df);
+            ability_upgrades_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_item_purchases {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), ip_ticks),
-                Column::new("steam_id".into(), ip_steam_ids),
-                Column::new("hero_id".into(), ip_hero_ids),
-                Column::new("ability_id".into(), ip_ability_ids),
-                Column::new("change".into(), ip_changes),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::ItemPurchases] = Some(df);
+            item_purchases_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_chat {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), chat_ticks),
-                Column::new("hero_id".into(), chat_hero_ids),
-                Column::new("text".into(), chat_texts),
-                Column::new("chat_type".into(), chat_types),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Chat] = Some(df);
+            chat_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_objectives {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), obj_tick),
-                Column::new("objective_type".into(), obj_type),
-                Column::new("team_num".into(), obj_team_num),
-                Column::new("lane".into(), obj_lane),
-                Column::new("health".into(), obj_health),
-                Column::new("max_health".into(), obj_max_health),
-                Column::new("phase".into(), obj_phase),
-                Column::new("x".into(), obj_x),
-                Column::new("y".into(), obj_y),
-                Column::new("z".into(), obj_z),
-                Column::new("entity_id".into(), obj_entity_id),
-                Column::new("entity_serial".into(), obj_entity_serial),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Objectives] = Some(df);
+            objectives_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_mid_boss {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), mb_ticks),
-                Column::new("team_num".into(), mb_team_nums),
-                Column::new("event".into(), mb_events),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::MidBoss] = Some(df);
+            mid_boss_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_neutrals {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), nt_tick),
-                Column::new("team_num".into(), nt_team_num),
-                Column::new("health".into(), nt_health),
-                Column::new("max_health".into(), nt_max_health),
-                Column::new("x".into(), nt_x),
-                Column::new("y".into(), nt_y),
-                Column::new("z".into(), nt_z),
-                Column::new("entity_id".into(), nt_entity_id),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Neutrals] = Some(df);
+            neutrals_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_breakables {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), bk_tick),
-                Column::new("event".into(), bk_event),
-                Column::new("entity_id".into(), bk_entity_id),
-                Column::new("entity_serial".into(), bk_entity_serial),
-                Column::new("subclass_id".into(), bk_subclass_id),
-                Column::new("subclass_name".into(), bk_subclass_name),
-                Column::new("team_num".into(), bk_team_num),
-                Column::new("x".into(), bk_x),
-                Column::new("y".into(), bk_y),
-                Column::new("z".into(), bk_z),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Breakables] = Some(df);
+            breakables_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_sinners_sacrifice {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), sn_tick),
-                Column::new("event".into(), sn_event),
-                Column::new("entity_id".into(), sn_entity_id),
-                Column::new("entity_serial".into(), sn_entity_serial),
-                Column::new("attacker_hero_id".into(), sn_attacker_hero_id),
-                Column::new("damage".into(), sn_damage),
-                Column::new("health".into(), sn_health),
-                Column::new("max_health".into(), sn_max_health),
-                Column::new("team_num".into(), sn_team_num),
-                Column::new("x".into(), sn_x),
-                Column::new("y".into(), sn_y),
-                Column::new("z".into(), sn_z),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::SinnersSacrifice] = Some(df);
+            sinners_sacrifice_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_stat_modifier_events {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), sm_tick),
-                Column::new("hero_id".into(), sm_hero_id),
-                Column::new("stat_type".into(), sm_stat_type),
-                Column::new("amount".into(), sm_amount),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::StatModifierEvents] = Some(df);
+            stat_modifier_events_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_active_modifiers {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), am_tick),
-                Column::new("hero_id".into(), am_hero_id),
-                Column::new("event".into(), am_event),
-                Column::new("serial".into(), am_serial),
-                Column::new("modifier_id".into(), am_modifier_id),
-                Column::new("ability_id".into(), am_ability_id),
-                Column::new("duration".into(), am_duration),
-                Column::new("caster_hero_id".into(), am_caster_hero_id),
-                Column::new("stacks".into(), am_stacks),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::ActiveModifiers] = Some(df);
+            active_modifiers_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_ability_ticks {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), at_tick),
-                Column::new("hero_id".into(), at_hero_id),
-                Column::new("ability_id".into(), at_ability_id),
-                Column::new("slot".into(), at_slot),
-                Column::new("cooldown_start".into(), at_cooldown_start),
-                Column::new("cooldown_end".into(), at_cooldown_end),
-                Column::new("remaining_charges".into(), at_remaining_charges),
-                Column::new("charge_recharge_start".into(), at_charge_recharge_start),
-                Column::new("charge_recharge_end".into(), at_charge_recharge_end),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::AbilityTicks] = Some(df);
+            ability_ticks_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_urn {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), urn_tick),
-                Column::new("event".into(), urn_event),
-                Column::new("hero_id".into(), urn_hero_id),
-                Column::new("team_num".into(), urn_team_num),
-                Column::new("x".into(), urn_x),
-                Column::new("y".into(), urn_y),
-                Column::new("z".into(), urn_z),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Urn] = Some(df);
+            urn_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_street_brawl_ticks {
-            let df = df_from_columns(vec![
-                Column::new("tick".into(), sbt_tick),
-                Column::new("round".into(), sbt_round),
-                Column::new("state".into(), sbt_state),
-                Column::new("amber_score".into(), sbt_amber_score),
-                Column::new("sapphire_score".into(), sbt_sapphire_score),
-                Column::new("buy_countdown".into(), sbt_buy_countdown),
-                Column::new("next_state_time".into(), sbt_next_state_time),
-                Column::new("state_start_time".into(), sbt_state_start_time),
-                Column::new("non_combat_time".into(), sbt_non_combat_time),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::StreetBrawlTicks] = Some(df);
+            street_brawl_ticks_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_street_brawl_rounds {
-            let df = df_from_columns(vec![
-                Column::new("round".into(), sbr_round),
-                Column::new("tick".into(), sbr_tick),
-                Column::new("scoring_team".into(), sbr_scoring_team),
-                Column::new("amber_score".into(), sbr_amber_score),
-                Column::new("sapphire_score".into(), sbr_sapphire_score),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::StreetBrawlRounds] = Some(df);
+            street_brawl_rounds_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_rift {
-            let df = df_from_columns(vec![
-                Column::new("rift_num".into(), rift_num),
-                Column::new("announce_tick".into(), rift_announce_tick),
-                Column::new("active_tick".into(), rift_active_tick),
-                Column::new("capture_tick".into(), rift_capture_tick),
-                Column::new("expire_tick".into(), rift_expire_tick),
-                Column::new("winning_team".into(), rift_winning_team),
-                Column::new("lane".into(), rift_lane),
-                Column::new("x".into(), rift_x),
-                Column::new("y".into(), rift_y),
-                Column::new("z".into(), rift_z),
-            ])
-            .map_err(|e| InvalidDemoError::new_err(format!("Failed to create DataFrame: {e}")))?;
-            self.cached_datasets[Dataset::Rift] = Some(df);
+            rift_cols.store(&mut self.cached_datasets)?;
         }
 
         Ok(())

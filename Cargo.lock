@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "boon-proto"
-version = "0.5.11211860+6860"
+version = "0.5.11308769+6897"
 dependencies = [
  "bytes",
  "prost",
@@ -1664,9 +1664,9 @@ dependencies = [
 
 [[package]]
 name = "pbdems2"
-version = "0.4.1"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83cefe6c2eca3cb48b386ddbf538a861d4e9cbfae6c6a89373f93ba2b854dbe0"
+checksum = "e2d5e6c0ae818c9c9fafa832c1511c8f9c7e111e4983de37f8713c924acf3e03"
 dependencies = [
  "rustc-hash",
  "serde",
