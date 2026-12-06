@@ -37,77 +37,8 @@ impl<'a> ReplayQuery<'a> {
         selected: impl Fn(i32) -> bool + Sync,
         collect: impl Fn(&mut T, i32, &crate::Entity) + Sync,
     ) -> Result<Vec<T>> {
-        let visit = |part: &mut T, state: &Context| {
-            if selected(state.tick()) {
-                for (_, entity) in state.entities().iter() {
-                    if entity.active && classes.contains(entity.class_name.as_ref()) {
-                        collect(part, state.tick(), entity);
-                    }
-                }
-            }
-        };
-        if let Ok(Some(parts)) = self.verified_snapshots(workers, classes, &visit) {
-            return Ok(parts);
-        }
-        // Only continuous replay can distinguish a bad restart from a corrupt demo.
-        let mut part = T::default();
         self.session()?
-            .run_to_end_filtered(classes, |state| visit(&mut part, state))?;
-        Ok(vec![part])
-    }
-
-    fn verified_snapshots<T: Default + Send>(
-        &self,
-        workers: usize,
-        classes: &HashSet<&str>,
-        visit: &(impl Fn(&mut T, &Context) + Sync),
-    ) -> Result<Option<Vec<T>>> {
-        use super::super::restart::{RestartChain, Seeds, SegmentSnapshots};
-
-        let plan = self.prepared.segment_plan(workers);
-        if plan.len() == 1 || self.prepared.index().has_schema_changes() {
-            return Ok(None);
-        }
-        let last_cut = plan[plan.len() - 2].end_tick();
-        if last_cut >= i32::MAX - 1 || plan.windows(2).any(|p| p[0].end_tick() >= p[1].end_tick()) {
-            return Ok(None);
-        }
-
-        // Full packets can omit earlier baseline updates or a server tick-rate change.
-        // Seed every worker from the exact metadata before its command offset.
-        let offsets = plan.iter().filter_map(|p| p.start_offset()).collect();
-        let mut scout = self.prepared.session(self.parser)?;
-        scout.adapter_mut().restart_seeds = Some(Seeds::new(offsets));
-        let (_, adapter) =
-            scout.try_decode_segment_parts(None, last_cut + 1, classes, |_, _| Ok(()))?;
-        let seeds = adapter.restart_seeds.unwrap().states;
-        if seeds.len() + 1 != plan.len() {
-            return Ok(None);
-        }
-
-        let parts = std::thread::scope(|scope| {
-            let seeds = std::iter::once(None).chain(seeds.into_iter().map(Some));
-            let handles: Vec<_> = plan
-                .iter()
-                .zip(seeds)
-                .map(|(segment, seed)| {
-                    scope.spawn(move || {
-                        SegmentSnapshots::decode(self.session()?, segment, seed, classes, visit)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("entity snapshot worker panicked"))
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let mut chain = RestartChain::default();
-        for pair in parts.windows(2) {
-            if !pair[1].follows(&pair[0], &mut chain)? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(parts.into_iter().map(|part| part.rows).collect()))
+            .collect_active_snapshots(workers, classes, selected, collect)
     }
 
     /// Seek to a tick with the same keyframe and tick semantics as `Parser::parse_to_tick`.

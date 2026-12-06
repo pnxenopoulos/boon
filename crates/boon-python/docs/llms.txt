@@ -20,7 +20,7 @@ Use Boon 0.11.0 or later for demos from the City Never Sleeps update
 
 ## Start with Boon
 
-- [Install and parse a Deadlock demo](https://boon.readthedocs.io/en/latest/_sources/getting-started.md.txt): Python installation, metadata, Polars tables, and sampled state.
+- [Install and parse a Deadlock demo](https://boon.readthedocs.io/en/latest/_sources/getting-started.md.txt): Read a Deadlock `.dem`, find the first kill and match-clock time in public replay 108575009, and export the kill events to Parquet.
 - [Boon Python API](https://boon.readthedocs.io/en/latest/_sources/api.md.txt): Typed methods, dataset columns, errors, and time conversions.
 - [Boon examples](https://boon.readthedocs.io/en/latest/_sources/examples.md.txt): Complete queries for stats, names, player states, and match analysis.
 - [Boon CLI](https://boon.readthedocs.io/en/latest/_sources/cli.md.txt): Inspect demos and download or remove catalogs and images.

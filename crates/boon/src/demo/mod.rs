@@ -7,7 +7,6 @@ pub(crate) mod adapter;
 mod command;
 pub mod decode;
 mod parser;
-mod restart;
 
 pub use command::{CmdHeader, EDemoCommands, SvcMessages, command_name};
 pub use decode::{ability_change_name, decode_event_payload};
