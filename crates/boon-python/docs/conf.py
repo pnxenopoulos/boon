@@ -1,3 +1,4 @@
+import os
 import tomllib
 from pathlib import Path
 
@@ -26,6 +27,8 @@ source_suffix = {
 # Theme
 # colors taken from https://www.color-hex.com/color-palette/1069181
 html_theme = "furo"
+html_title = "Boon — Deadlock replay parser"
+html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
 html_static_path = ["_static"]
 # Read the Docs serves this built file at the documentation domain root.
 html_extra_path = ["llms.txt"]

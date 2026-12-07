@@ -1,4 +1,6 @@
-use pbdems2::{DemoParser, PlaybackCheckpoint, PreparedPlayback};
+use std::collections::HashSet;
+
+use pbdems2::{DemoParser, PlaybackCheckpoint, PlaybackSession, PreparedPlayback, PropertyFilter};
 
 use crate::entity::{ClassInfo, SerializerContainer};
 use crate::error::{Error, Result};
@@ -6,6 +8,81 @@ use crate::error::{Error, Result};
 use super::{CitadelAdapter, Context, GameEvent, HEADER_SIZE, Parser};
 
 const DEFAULT_TICK_INTERVAL: f32 = 1.0 / 30.0;
+
+/// A schema-bound field selection shared by independent seeks and replay segments.
+pub struct ReplayQuery<'a> {
+    parser: DemoParser<'a>,
+    prepared: &'a PreparedPlayback<CitadelAdapter>,
+    properties: Option<PropertyFilter>,
+}
+
+impl<'a> ReplayQuery<'a> {
+    fn session(&self) -> Result<PlaybackSession<'a, 'a, CitadelAdapter>> {
+        match &self.properties {
+            Some(filter) => self
+                .prepared
+                .session_with_properties(self.parser, filter.clone()),
+            None => self.prepared.session(self.parser),
+        }
+    }
+
+    /// Collect stateless snapshots of active entities, in serial tick and slot order.
+    /// Each worker owns its accumulator. Both callbacks can run speculatively and
+    /// should only produce output in that accumulator. A failed boundary check
+    /// discards the parts and returns one continuous replay from signon.
+    pub fn collect_active_segments<T: Default + Send>(
+        &self,
+        workers: usize,
+        classes: &HashSet<&str>,
+        selected: impl Fn(i32) -> bool + Sync,
+        collect: impl Fn(&mut T, i32, &crate::Entity) + Sync,
+    ) -> Result<Vec<T>> {
+        self.session()?
+            .collect_active_snapshots(workers, classes, selected, collect)
+    }
+
+    /// Seek to a tick with the same keyframe and tick semantics as `Parser::parse_to_tick`.
+    pub fn parse_to_tick(&self, tick: i32) -> Result<Context> {
+        self.session()?.parse_to_tick(tick)
+    }
+
+    /// Visit one segment using the post-header offsets from `Parser::full_packet_offsets`.
+    pub fn decode_segment(
+        &self,
+        start: Option<usize>,
+        end_tick: i32,
+        classes: &HashSet<&str>,
+        on_tick: impl FnMut(&Context),
+    ) -> Result<()> {
+        self.session()?.decode_segment(
+            start.map(|offset| offset + HEADER_SIZE),
+            end_tick,
+            classes,
+            on_tick,
+        )?;
+        Ok(())
+    }
+
+    /// Visit completed ticks and optionally collect the selected event types.
+    pub fn run_to_end(
+        &self,
+        classes: &HashSet<&str>,
+        events: Option<&HashSet<u32>>,
+        mut on_tick: impl FnMut(&Context, &[GameEvent]),
+    ) -> Result<()> {
+        let mut session = self.session()?;
+        if let Some(events) = events {
+            session.adapter_mut().enable_event_types(events);
+            session.run_to_end_filtered_with_adapter(classes, |state, adapter| {
+                on_tick(state, adapter.tick_events());
+                adapter.clear_tick_events();
+            })?;
+        } else {
+            session.run_to_end_filtered(classes, |state| on_tick(state, &[]))?;
+        }
+        Ok(())
+    }
+}
 
 impl Parser {
     pub(crate) fn replay_identity(&self) -> &std::sync::Arc<()> {
@@ -178,6 +255,30 @@ impl Parser {
         })
     }
 
+    /// Compile the fields a query reads. Listed classes retain the requested subtrees
+    /// and their ancestors. Unlisted classes retain all fields. Empty selections
+    /// and recordings with post-signon schema changes use ordinary decoding.
+    pub fn query(&self, properties: &[(&str, &[&str])]) -> Result<ReplayQuery<'_>> {
+        let prepared = self.prepared()?;
+        let filter =
+            (!properties.is_empty() && !prepared.index().has_schema_changes()).then(|| {
+                PropertyFilter::for_query(
+                    prepared.initial_state().serializers(),
+                    properties
+                        .iter()
+                        .map(|&(class, paths)| {
+                            (class, paths.iter().map(|&path| path.to_owned()).collect())
+                        })
+                        .collect(),
+                )
+            });
+        Ok(ReplayQuery {
+            parser: self.demo_parser()?,
+            prepared,
+            properties: filter,
+        })
+    }
+
     /// Parse selected entity properties and optional event types in one pass.
     ///
     /// Listed classes retain the selected dotted paths and their descendants.
@@ -190,34 +291,27 @@ impl Parser {
         class_filter: &std::collections::HashSet<&str>,
         properties: &[(&str, &[&str])],
         event_types: Option<&std::collections::HashSet<u32>>,
-        mut on_tick: F,
+        on_tick: F,
     ) -> Result<()>
     where
         F: FnMut(&Context, &[GameEvent]),
     {
-        let parser = self.demo_parser()?;
         let prepared = self.prepared()?;
-        let mut session = if properties.is_empty() || prepared.index().has_schema_changes() {
-            prepared.session(parser)?
-        } else {
-            let filter = pbdems2::PropertyFilter::new(
-                prepared.initial_state().serializers(),
-                properties
-                    .iter()
-                    .map(|&(class, paths)| (class, paths.iter().copied())),
-            );
-            prepared.session_with_properties(parser, filter)?
-        };
-        if let Some(event_types) = event_types {
-            session.adapter_mut().enable_event_types(event_types);
-            session.run_to_end_filtered_with_adapter(class_filter, |state, adapter| {
-                on_tick(state, adapter.tick_events());
-                adapter.clear_tick_events();
-            })?;
-        } else {
-            session.run_to_end_filtered(class_filter, |state| on_tick(state, &[]))?;
+        let filter =
+            (!properties.is_empty() && !prepared.index().has_schema_changes()).then(|| {
+                PropertyFilter::new(
+                    prepared.initial_state().serializers(),
+                    properties
+                        .iter()
+                        .map(|&(class, paths)| (class, paths.iter().copied())),
+                )
+            });
+        ReplayQuery {
+            parser: self.demo_parser()?,
+            prepared,
+            properties: filter,
         }
-        Ok(())
+        .run_to_end(class_filter, event_types, on_tick)
     }
 
     /// Parse entities and only selected final event message types in one pass.
@@ -264,37 +358,64 @@ impl Parser {
 mod tests {
     use super::*;
 
-    #[test]
-    fn property_selection_falls_back_for_later_schema_commands() {
-        use boon_proto::proto::{CDemoSendTables, EDemoCommands};
-        use prost::Message;
+    use boon_proto::proto::{CDemoSendTables, EDemoCommands};
+    use prost::Message;
 
-        let mut bytes = b"PBDEMS2\0".to_vec();
-        bytes.extend([0; 8]);
-        let tables = CDemoSendTables {
+    fn empty_send_tables() -> Vec<u8> {
+        CDemoSendTables {
             data: Some(vec![0]),
         }
-        .encode_to_vec();
-        for (command, tick, body) in [
-            (EDemoCommands::DemSendTables, 0, tables.clone()),
-            (EDemoCommands::DemClassInfo, 0, Vec::new()),
-            (EDemoCommands::DemSyncTick, 0, Vec::new()),
-            (EDemoCommands::DemSendTables, 1, tables),
-            (EDemoCommands::DemStop, 2, Vec::new()),
-        ] {
+        .encode_to_vec()
+    }
+
+    fn replay_with(commands: impl IntoIterator<Item = (EDemoCommands, u64, Vec<u8>)>) -> Parser {
+        use EDemoCommands::*;
+        let mut bytes = b"PBDEMS2\0".to_vec();
+        bytes.extend([0; 8]);
+        let signon = [
+            (DemSendTables, 0, empty_send_tables()),
+            (DemClassInfo, 0, vec![]),
+            (DemSyncTick, 0, vec![]),
+        ];
+        for (command, tick, body) in signon.into_iter().chain(commands) {
             for value in [command as u64, tick, body.len() as u64] {
                 prost::encoding::encode_varint(value, &mut bytes);
             }
             bytes.extend(body);
         }
         Parser::from_bytes(bytes)
-            .run_to_end_with_properties(
-                &Default::default(),
-                &[("Missing", &["optional"])],
-                None,
-                |_, _| {},
-            )
+    }
+
+    #[test]
+    fn complete_keyframes_produce_independent_snapshot_parts() {
+        use EDemoCommands::*;
+        let parser = replay_with([
+            (DemPacket, 1, vec![]),
+            (DemFullPacket, 2, vec![]),
+            (DemFullPacket, 3, vec![]),
+            (DemStop, 4, vec![]),
+        ]);
+        let query = parser.query(&[]).unwrap();
+        let parts = query
+            .collect_active_segments(3, &HashSet::new(), |_| true, |_: &mut (), _, _| {})
             .unwrap();
+        assert_eq!(parts.len(), 3);
+    }
+
+    #[test]
+    fn property_selection_falls_back_for_later_schema_commands() {
+        use EDemoCommands::*;
+        replay_with([
+            (DemSendTables, 1, empty_send_tables()),
+            (DemStop, 2, vec![]),
+        ])
+        .run_to_end_with_properties(
+            &Default::default(),
+            &[("Missing", &["optional"])],
+            None,
+            |_, _| {},
+        )
+        .unwrap();
     }
 
     #[test]

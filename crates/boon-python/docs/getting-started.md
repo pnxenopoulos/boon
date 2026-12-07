@@ -1,14 +1,15 @@
-# 🚀 Getting Started
+---
+myst:
+  html_meta:
+    description: Open a Valve Deadlock .dem with boon-deadlock, find the first hero kill and its match-clock time, and export replay events to Parquet.
+---
 
-```python
-from boon import Demo
+# How to parse a Deadlock replay file in Python
 
-demo = Demo("match.dem", preload=False)
-demo.load("kills", "damage")
-print(demo.players)
-print(demo.kills.head())
-demo.kills.write_parquet("kills.parquet")
-```
+A Deadlock demo (`.dem`) is a Source 2 recording of a match. Boon decodes its
+events and entity updates so you can look up a kill by game time or query a
+hero’s state at a particular tick. For the layout of the file itself, see
+{doc}`internals/index`.
 
 <a id="requirements"></a>
 
@@ -33,11 +34,17 @@ Or use pip:
 pip install boon-deadlock
 ```
 
-Boon is a Rust library. Its Python bindings use [PyO3](https://pyo3.rs) and [maturin](https://www.maturin.rs).
+The distribution is `boon-deadlock` on PyPI. Use `from boon import Demo` in Python.
 
 <a id="quick-start"></a>
 
-## Parse a Deadlock demo with Boon Demo
+## Open a Deadlock demo and find the first hero kill
+
+Download a replay from the in-game match history or a replay service. If you
+receive a `.dem.bz2` archive, decompress it first and pass the extracted `.dem`
+to Boon. To follow this example, download `108575009.dem` from the
+[public replay for Deadlock match 108575009](https://github.com/pnxenopoulos/boon-fixtures/releases/tag/108575009).
+See the {doc}`FAQ <faq>` for compatibility with older recordings.
 
 Give `Demo` the path to a `.dem` file. It loads kills, damage, and abilities.
 Other datasets load on first access. Use `preload=False` to defer all dataset loads.
@@ -47,27 +54,20 @@ Most results are [Polars](https://pola.rs) DataFrames.
 ```python
 from boon import Demo
 
-demo = Demo("match.dem")
-
-# Read metadata.
-print(demo.map_name)
-print(demo.total_ticks)
-print(demo.total_clock_time)
-print(demo.match_id)
-
-# Get a dataset as a Polars DataFrame.
-players = demo.players
-print(players)
-# List dataset names.
-print(Demo.available_datasets())
-
-# Load additional datasets together; existing frames are cached.
-demo.load("kills", "damage", "item_purchases", "ability_upgrades")
-
-# Boon uses the cached data.
-print(f"Kills: {len(demo.kills)}")
-print(f"Damage events: {len(demo.damage)}")
+demo = Demo("108575009.dem", preload=False)
+first_kill = demo.kills.select("tick", "attacker_hero_id", "victim_hero_id").head(1)
+for tick, attacker, victim in first_kill.iter_rows():
+    print(tick, demo.tick_to_match_clock(tick), attacker, victim)
+demo.kills.write_parquet("kills.parquet")
 ```
+
+In match `108575009` the output is `3343 0:52 79 65`. At replay tick `3343`
+(the `0:52` mark on the in-game clock), hero `79` killed hero `65`. The Parquet
+file contains every recorded hero kill. To turn hero IDs into display names,
+see [hero name lookups](examples.md#resolve-boon-hero-ability-and-modifier-names).
+
+Use `demo.players` for the roster, `demo.match_id` for the match ID, and
+`Demo.available_datasets()` to list all the tables you can read.
 
 <a id="working-with-tick-data"></a>
 

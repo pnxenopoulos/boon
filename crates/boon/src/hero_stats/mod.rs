@@ -5,10 +5,7 @@ mod batch;
 mod catalog;
 mod inputs;
 mod replay;
-use crate::{
-    Parser,
-    rulesets::{self, Rule},
-};
+use crate::{Parser, rulesets::Rule};
 pub use batch::{StatBatch, StatBatchResult};
 pub use catalog::StatCatalog;
 pub use inputs::abilities as ability_stats;
@@ -29,178 +26,78 @@ pub enum CalculationError {
     Invalid(String),
 }
 
-/// Stats with implemented calculation rules. This is not a network enum.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum HeroStat {
-    ClipSize,
-    BulletVelocity,
-    MeleeDistance,
-    ReloadTime,
-    FireRate,
-    FalloffStart,
-    FalloffEnd,
-    LightMeleeDamage,
-    HeavyMeleeDamage,
-    SlideDistance,
-    BulletEvasion,
-    DebuffResist,
-    WeaponDamage,
-    BulletResist,
-    SpiritResist,
-    MeleeResist,
-    BulletLifesteal,
-    SpiritLifesteal,
-    MeleeLifesteal,
-    GravityScale,
-    Stamina,
-    StaminaCooldown,
-    DashSpeed,
-    DashDuration,
-    AirDashSpeed,
-    AirDashDuration,
-    MoveSpeed,
-    SprintSpeed,
+macro_rules! hero_stats {
+    ($($variant:ident => ($name:literal, $unit:literal, $date:literal)),+ $(,)?) => {
+        /// Stats with implemented calculation rules. This is not a network enum.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+        #[non_exhaustive]
+        pub enum HeroStat {
+            $(#[serde(rename = $name)] $variant),+
+        }
+
+        impl HeroStat {
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
+            }
+
+            pub const fn unit(self) -> &'static str {
+                match self { $(Self::$variant => $unit),+ }
+            }
+
+            pub(crate) const fn v1_rule(self) -> Rule {
+                let (id, documented_on) = match self {
+                    $(Self::$variant => (concat!($name, ".v1"), $date)),+
+                };
+                Rule { stat: self, id, version: 1, documented_on }
+            }
+
+            pub const fn rule(self) -> Rule {
+                self.v1_rule()
+            }
+        }
+
+        impl std::str::FromStr for HeroStat {
+            type Err = CalculationError;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                match value {
+                    $($name => Ok(Self::$variant),)+
+                    _ => Err(CalculationError::Invalid(format!("unsupported hero stat {value}"))),
+                }
+            }
+        }
+    };
 }
 
-impl HeroStat {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ClipSize => "clip_size",
-            Self::BulletVelocity => "bullet_velocity",
-            Self::MeleeDistance => "melee_distance",
-            Self::ReloadTime => "reload_time",
-            Self::FireRate => "fire_rate",
-            Self::FalloffStart => "falloff_start",
-            Self::FalloffEnd => "falloff_end",
-            Self::LightMeleeDamage => "light_melee_damage",
-            Self::HeavyMeleeDamage => "heavy_melee_damage",
-            Self::SlideDistance => "slide_distance",
-            Self::BulletEvasion => "bullet_evasion",
-            Self::DebuffResist => "debuff_resist",
-            Self::WeaponDamage => "weapon_damage",
-            Self::MeleeResist => "melee_resist",
-            Self::SpiritResist => "spirit_resist",
-            Self::BulletResist => "bullet_resist",
-            Self::MeleeLifesteal => "melee_lifesteal",
-            Self::SpiritLifesteal => "spirit_lifesteal",
-            Self::BulletLifesteal => "bullet_lifesteal",
-            Self::GravityScale => "gravity_scale",
-            Self::Stamina => "stamina",
-            Self::StaminaCooldown => "stamina_cooldown",
-            Self::DashSpeed => "dash_speed",
-            Self::DashDuration => "dash_duration",
-            Self::AirDashSpeed => "air_dash_speed",
-            Self::AirDashDuration => "air_dash_duration",
-            Self::MoveSpeed => "move_speed",
-            Self::SprintSpeed => "sprint_speed",
-        }
-    }
-
-    pub const fn unit(self) -> &'static str {
-        match self {
-            Self::ClipSize => "rounds",
-            Self::BulletVelocity
-            | Self::DashSpeed
-            | Self::AirDashSpeed
-            | Self::MoveSpeed
-            | Self::SprintSpeed => "m/s",
-            Self::MeleeDistance
-            | Self::FireRate
-            | Self::SlideDistance
-            | Self::BulletEvasion
-            | Self::BulletResist
-            | Self::SpiritResist
-            | Self::MeleeResist
-            | Self::WeaponDamage
-            | Self::DebuffResist
-            | Self::BulletLifesteal
-            | Self::SpiritLifesteal
-            | Self::MeleeLifesteal => "%",
-            Self::ReloadTime
-            | Self::StaminaCooldown
-            | Self::DashDuration
-            | Self::AirDashDuration => "s",
-            Self::Stamina => "points",
-            Self::FalloffStart | Self::FalloffEnd => "m",
-            Self::LightMeleeDamage | Self::HeavyMeleeDamage => "damage",
-            Self::GravityScale => "multiplier",
-        }
-    }
-
-    pub const fn rule(self) -> Rule {
-        match self {
-            Self::ClipSize => rulesets::clip_size::V1,
-            Self::BulletVelocity => rulesets::bullet_velocity::V1,
-            Self::MeleeDistance => rulesets::melee_distance::V1,
-            Self::ReloadTime => rulesets::reload_time::V1,
-            Self::FireRate => rulesets::fire_rate::V1,
-            Self::FalloffStart => rulesets::falloff_range::START_V1,
-            Self::FalloffEnd => rulesets::falloff_range::END_V1,
-            Self::LightMeleeDamage => rulesets::melee_damage::LIGHT_V1,
-            Self::HeavyMeleeDamage => rulesets::melee_damage::HEAVY_V1,
-            Self::SlideDistance => rulesets::slide_distance::V1,
-            Self::BulletEvasion => rulesets::bullet_evasion::V1,
-            Self::DebuffResist => rulesets::debuff_resist::V1,
-            Self::WeaponDamage => rulesets::weapon_damage::V1,
-            Self::MeleeResist => rulesets::melee_resist::V1,
-            Self::SpiritResist => rulesets::spirit_resist::V1,
-            Self::BulletResist => rulesets::bullet_resist::V1,
-            Self::MeleeLifesteal => rulesets::melee_lifesteal::V1,
-            Self::SpiritLifesteal => rulesets::spirit_lifesteal::V1,
-            Self::BulletLifesteal => rulesets::bullet_lifesteal::V1,
-            Self::GravityScale => rulesets::gravity_scale::V1,
-            Self::Stamina => rulesets::stamina::V1,
-            Self::StaminaCooldown => rulesets::stamina_cooldown::V1,
-            Self::DashSpeed => rulesets::dash_speed::V1,
-            Self::DashDuration => rulesets::dash_duration::V1,
-            Self::AirDashSpeed => rulesets::air_dash_speed::V1,
-            Self::AirDashDuration => rulesets::air_dash_duration::V1,
-            Self::MoveSpeed => rulesets::move_speed::V1,
-            Self::SprintSpeed => rulesets::sprint_speed::V1,
-        }
-    }
-}
-
-impl std::str::FromStr for HeroStat {
-    type Err = CalculationError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "clip_size" => Ok(Self::ClipSize),
-            "bullet_velocity" => Ok(Self::BulletVelocity),
-            "melee_distance" => Ok(Self::MeleeDistance),
-            "reload_time" => Ok(Self::ReloadTime),
-            "fire_rate" => Ok(Self::FireRate),
-            "falloff_start" => Ok(Self::FalloffStart),
-            "falloff_end" => Ok(Self::FalloffEnd),
-            "light_melee_damage" => Ok(Self::LightMeleeDamage),
-            "heavy_melee_damage" => Ok(Self::HeavyMeleeDamage),
-            "slide_distance" => Ok(Self::SlideDistance),
-            "bullet_evasion" => Ok(Self::BulletEvasion),
-            "debuff_resist" => Ok(Self::DebuffResist),
-            "weapon_damage" => Ok(Self::WeaponDamage),
-            "melee_resist" => Ok(Self::MeleeResist),
-            "spirit_resist" => Ok(Self::SpiritResist),
-            "bullet_resist" => Ok(Self::BulletResist),
-            "melee_lifesteal" => Ok(Self::MeleeLifesteal),
-            "spirit_lifesteal" => Ok(Self::SpiritLifesteal),
-            "bullet_lifesteal" => Ok(Self::BulletLifesteal),
-            "gravity_scale" => Ok(Self::GravityScale),
-            "stamina" => Ok(Self::Stamina),
-            "stamina_cooldown" => Ok(Self::StaminaCooldown),
-            "dash_speed" => Ok(Self::DashSpeed),
-            "dash_duration" => Ok(Self::DashDuration),
-            "air_dash_speed" => Ok(Self::AirDashSpeed),
-            "air_dash_duration" => Ok(Self::AirDashDuration),
-            "move_speed" => Ok(Self::MoveSpeed),
-            "sprint_speed" => Ok(Self::SprintSpeed),
-            _ => Err(CalculationError::Invalid(format!(
-                "unsupported hero stat {value}"
-            ))),
-        }
-    }
+hero_stats! {
+    ClipSize => ("clip_size", "rounds", "2026-09-27"),
+    BulletVelocity => ("bullet_velocity", "m/s", "2026-09-27"),
+    MeleeDistance => ("melee_distance", "%", "2026-09-27"),
+    ReloadTime => ("reload_time", "s", "2026-09-27"),
+    FireRate => ("fire_rate", "%", "2026-09-27"),
+    FalloffStart => ("falloff_start", "m", "2026-09-27"),
+    FalloffEnd => ("falloff_end", "m", "2026-09-27"),
+    LightMeleeDamage => ("light_melee_damage", "damage", "2026-09-27"),
+    HeavyMeleeDamage => ("heavy_melee_damage", "damage", "2026-09-27"),
+    SlideDistance => ("slide_distance", "%", "2026-09-27"),
+    BulletEvasion => ("bullet_evasion", "%", "2026-09-27"),
+    DebuffResist => ("debuff_resist", "%", "2026-09-28"),
+    WeaponDamage => ("weapon_damage", "%", "2026-09-28"),
+    BulletResist => ("bullet_resist", "%", "2026-09-28"),
+    SpiritResist => ("spirit_resist", "%", "2026-09-28"),
+    MeleeResist => ("melee_resist", "%", "2026-09-28"),
+    BulletLifesteal => ("bullet_lifesteal", "%", "2026-09-28"),
+    SpiritLifesteal => ("spirit_lifesteal", "%", "2026-09-28"),
+    MeleeLifesteal => ("melee_lifesteal", "%", "2026-09-28"),
+    GravityScale => ("gravity_scale", "multiplier", "2026-09-27"),
+    Stamina => ("stamina", "points", "2026-09-28"),
+    StaminaCooldown => ("stamina_cooldown", "s", "2026-09-28"),
+    DashSpeed => ("dash_speed", "m/s", "2026-09-28"),
+    DashDuration => ("dash_duration", "s", "2026-09-28"),
+    AirDashSpeed => ("air_dash_speed", "m/s", "2026-09-28"),
+    AirDashDuration => ("air_dash_duration", "s", "2026-09-28"),
+    MoveSpeed => ("move_speed", "m/s", "2026-10-02"),
+    SprintSpeed => ("sprint_speed", "m/s", "2026-09-28"),
 }
 
 /// Which effects enter the calculation. Stat units and equations do not change.

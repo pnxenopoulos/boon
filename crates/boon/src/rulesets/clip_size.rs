@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::ClipSize,
-    id: "clip_size.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = HeroStat::ClipSize.v1_rule();
 
 /// Calculate `ceil((base + flat) * (1 + percent / 100))`.
 ///

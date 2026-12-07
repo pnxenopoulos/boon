@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::HeroStat;
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::AirDashSpeed,
-    id: "air_dash_speed.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::AirDashSpeed.v1_rule();
 
 /// Return nominal distance / duration, with one signed distance adjustment.
 /// Positive percentages increase distance, with no change to duration.

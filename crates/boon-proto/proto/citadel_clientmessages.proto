@@ -4,7 +4,6 @@ import "google/protobuf/descriptor.proto";
 
 enum ECitadelClientMessages {
 	CITADEL_CM_MapPing = 1002;
-	CITADEL_CM_PerformanceStats = 1003;
 	CITADEL_CM_PingWheel = 1004;
 	CITADEL_CM_ChatMsg = 1005;
 	CITADEL_CM_PerfReport = 1006;
@@ -30,6 +29,7 @@ enum ECitadelClientMessages {
 	CITADEL_CM_PlayerTyping = 1026;
 	CITADEL_CM_HideoutInteract = 1027;
 	CITADEL_CM_HeroReleaseVote = 1028;
+	CITADEL_CM_MapTargetingCursor = 1029;
 }
 
 message CCitadelClientMsg_Pause {
@@ -70,17 +70,16 @@ message CCitadelClientMsg_MapLine {
 	optional .CMsgMapLine mapline = 1;
 }
 
+message CCitadelClientMsg_MapTargetingCursor {
+	optional int32 x = 1;
+	optional int32 y = 2;
+	optional bool active = 3;
+}
+
 message CCitadelClientMsg_QuickResponse {
 	optional uint32 ping_wheel_message_id = 1 [boxed_type = "PingWheelOptionID_t"];
 	optional uint32 responding_to_ping_message_id = 2 [boxed_type = "PingMessageID_t"];
 	optional int32 responding_to_player_slot = 3 [default = -1, boxed_type = "CPlayerSlot", synthetic_default = "-1"];
-}
-
-message CCitadelClientMsg_PerformanceStats {
-	optional float current_game_time = 1;
-	optional float average_fps = 2;
-	optional float min_fps = 3;
-	optional float max_fps = 4;
 }
 
 message CCitadelClientMsg_ChatMsg {

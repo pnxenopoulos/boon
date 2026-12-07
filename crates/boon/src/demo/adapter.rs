@@ -203,6 +203,9 @@ impl CitadelAdapter {
                 continue;
             }
 
+            if message_type == svc::PACKET_ENTITIES && context.skip_entity_payload() {
+                continue;
+            }
             let payload = if let Some(payload) = message.payload() {
                 payload
             } else {
@@ -231,11 +234,15 @@ impl CitadelAdapter {
                 }
                 svc::PACKET_ENTITIES => {
                     let message = CsvcMsgPacketEntities::decode(payload)?;
-                    context.apply_packet_entities(PacketEntities::new(
+                    let entities = PacketEntities::new(
                         message.updated_entries.unwrap_or_default(),
                         message.entity_data.as_deref().unwrap_or_default(),
                         message.has_pvs_vis_bits_deprecated.unwrap_or_default(),
-                    ))?;
+                    )
+                    .with_update_lengths(
+                        message.serialized_entities.as_deref().unwrap_or_default(),
+                    );
+                    context.apply_packet_entities(entities)?;
                 }
                 ge::SOURCE1_LEGACY_GAME_EVENT_LIST => {
                     let message = CMsgSource1LegacyGameEventList::decode(payload)?;

@@ -2,18 +2,8 @@
 use super::{METERS_PER_SOURCE_UNIT, Rule};
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const START_V1: Rule = Rule {
-    stat: HeroStat::FalloffStart,
-    id: "falloff_start.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
-pub const END_V1: Rule = Rule {
-    stat: HeroStat::FalloffEnd,
-    id: "falloff_end.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const START_V1: Rule = HeroStat::FalloffStart.v1_rule();
+pub const END_V1: Rule = HeroStat::FalloffEnd.v1_rule();
 
 /// Scale both base distances by `1 + percent / 100` and convert to metres.
 /// Percent uses percentage points. End is maximum falloff, not maximum bullet travel.

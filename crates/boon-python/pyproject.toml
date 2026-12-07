@@ -1,6 +1,6 @@
 [project]
 name = "boon-deadlock"
-description = "Boon is a Deadlock demo parser."
+description = "Parse Valve Deadlock replay (.dem) files into Polars DataFrames for hero kills, item purchases, and match objectives."
 requires-python = ">=3.11,<3.16"
 license = "MIT"
 license-files = ["LICENSE"]

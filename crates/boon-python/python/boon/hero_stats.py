@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -87,6 +87,40 @@ class StatResult:
     metadata: dict
 
 
+_IDENTITY = {
+    "tick": pl.Int32,
+    "steam_id": pl.UInt64,
+    "hero_id": pl.Int64,
+}
+_STAT_KEY = {"mode": pl.String, **_IDENTITY}
+
+
+def _query_payload(version: str, query: Callable[[], str]) -> dict:
+    try:
+        payload = json.loads(query())
+    except ValueError as error:
+        raise CalculationError(str(error)) from error
+    payload["metadata"]["data_version"] = version
+    return payload
+
+
+def _stat_values(payload: dict, *, ability: bool = False) -> pl.DataFrame:
+    scope = {"ability_id": pl.UInt32, "ability_name": pl.String} if ability else {}
+    return pl.DataFrame(
+        payload["values"],
+        schema={
+            **_STAT_KEY,
+            **scope,
+            "stat": pl.String,
+            "value": pl.Float64,
+            "unit": pl.String,
+            "ruleset": pl.String,
+            "status": pl.String,
+            "diagnostic": pl.String,
+        },
+    )
+
+
 def calculate_hero_stats(
     demo: Demo,
     /,
@@ -164,44 +198,24 @@ def calculate_hero_stats(
             raise ValueError(f"select boon.rulesets.{stat}.v1 for {stat}")
 
     directory = data.update(data_version)
-    try:
-        payload = json.loads(
-            demo._calculate_hero_stats(
-                directory,
-                requested_ticks,
-                stats=[stat.value for stat in selected],
-                mode=mode.value,
-                steam_ids=None if steam_ids is None else list(steam_ids),
-                heroes=None if heroes is None else list(heroes),
-                explain=explain,
-                strict=strict,
-            )
-        )
-    except ValueError as error:
-        raise CalculationError(str(error)) from error
-    payload["metadata"]["data_version"] = data_version
-    values = pl.DataFrame(
-        payload["values"],
-        schema={
-            "mode": pl.String,
-            "tick": pl.Int32,
-            "steam_id": pl.UInt64,
-            "hero_id": pl.Int64,
-            "stat": pl.String,
-            "value": pl.Float64,
-            "unit": pl.String,
-            "ruleset": pl.String,
-            "status": pl.String,
-            "diagnostic": pl.String,
-        },
+    payload = _query_payload(
+        data_version,
+        lambda: demo._calculate_hero_stats(
+            directory,
+            requested_ticks,
+            stats=[stat.value for stat in selected],
+            mode=mode.value,
+            steam_ids=None if steam_ids is None else list(steam_ids),
+            heroes=None if heroes is None else list(heroes),
+            explain=explain,
+            strict=strict,
+        ),
     )
+    values = _stat_values(payload)
     contributions = pl.DataFrame(
         payload["contributions"],
         schema={
-            "mode": pl.String,
-            "tick": pl.Int32,
-            "steam_id": pl.UInt64,
-            "hero_id": pl.Int64,
+            **_STAT_KEY,
             "stat": pl.String,
             "input": pl.String,
             "kind": pl.String,

@@ -1,6 +1,6 @@
 <div align="center">
 
-# Boon
+# Boon — Deadlock replay parsing in Python
 
 [![Discord](https://img.shields.io/discord/1466262096479129673?color=5865F2&logo=discord&logoColor=white)](https://discord.gg/WmjZHxWrCD)
 [![Docs](https://readthedocs.org/projects/boon/badge/?version=latest)](https://boon.readthedocs.io)
@@ -17,21 +17,18 @@
 
 </div>
 
+Install `boon-deadlock` and import `boon` to read a Deadlock match replay
+(`.dem`) in Python. The Rust parser returns hero kills, damage, and item purchases
+as Polars DataFrames. [Read a replay and find the first kill](https://boon.readthedocs.io/en/latest/getting-started.html).
+
 ```python
 from boon import Demo
 
 demo = Demo("match.dem", preload=False)
-demo.load("kills", "damage")
-print(demo.players)
-print(demo.kills.head())
+print(demo.match_id)
+print(demo.kills.select("tick", "attacker_hero_id", "victim_hero_id").head())
 demo.kills.write_parquet("kills.parquet")
 ```
-
-Boon parses [Valve Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)
-Source 2 `.dem` files with a Rust parser and [PyO3](https://pyo3.rs) Python bindings.
-Python results use [Polars](https://pola.rs) DataFrames for filters, groups, joins,
-and Apache Parquet output. Optional plots use [matplotlib](https://matplotlib.org).
-Install `boon-deadlock`; import `boon` in Python or Rust.
 
 **Demo compatibility:** Use Boon **0.10.0 or earlier** for demos recorded before
 the **City Never Sleeps** update (**September 29, 2026**).

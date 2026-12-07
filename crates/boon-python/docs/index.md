@@ -1,18 +1,26 @@
-# Boon
+---
+myst:
+  html_meta:
+    description: Read Valve Deadlock .dem files with Boon in Python or Rust. Explore hero kills, damage, items, and objectives from a recorded match.
+---
+
+# Boon — Deadlock replay parser
+
+Boon reads Valve’s Deadlock demo files (`.dem`). Its Rust parser decodes hero
+kills, player positions, item purchases, and objectives. In Python, the
+`boon-deadlock` package exposes these datasets as Polars DataFrames.
+
+Follow {doc}`the Deadlock replay tutorial <getting-started>` to find the first
+hero kill and its match-clock time, or look up the {doc}`replay dataset columns <api>`.
 
 ```python
 from boon import Demo
 
 demo = Demo("match.dem", preload=False)
-demo.load("kills", "damage")
-print(demo.players)
-print(demo.kills.head())
+print(demo.match_id)
+print(demo.kills.select("tick", "attacker_hero_id", "victim_hero_id").head())
 demo.kills.write_parquet("kills.parquet")
 ```
-
-Boon parses Valve Deadlock Source 2 `.dem` files with Rust and PyO3.
-Python results are [Polars](https://pola.rs) DataFrames. Use Polars for filters,
-groups, joins, and Apache Parquet output. Optional plots use matplotlib.
 
 **Demo compatibility:** Use Boon **0.10.0 or earlier** for demos recorded before
 the **City Never Sleeps** update (**September 29, 2026**).

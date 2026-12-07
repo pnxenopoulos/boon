@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::BulletEvasion,
-    id: "bullet_evasion.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = HeroStat::BulletEvasion.v1_rule();
 
 /// Return one resolved chance. The resolver rejects multiple nonzero chances.
 ///

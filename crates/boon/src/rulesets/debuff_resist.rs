@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::DebuffResist,
-    id: "debuff_resist.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::DebuffResist.v1_rule();
 
 /// Accumulate remaining-duration factors without allocating contributions.
 #[derive(Debug, Default)]

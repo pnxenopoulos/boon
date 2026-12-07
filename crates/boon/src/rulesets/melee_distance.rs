@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::MeleeDistance,
-    id: "melee_distance.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = HeroStat::MeleeDistance.v1_rule();
 
 /// Return the sum of resolved percentage bonuses, without rounding or clamping.
 /// Zero means no bonus; 50 means +50%, not 0.5 or a distance in metres.

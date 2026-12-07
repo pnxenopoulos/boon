@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::CalculationError;
 
-pub const V1: Rule = Rule {
-    stat: crate::hero_stats::HeroStat::FireRate,
-    id: "fire_rate.v1",
-    version: 1,
-    documented_on: "2026-09-27",
-};
+pub const V1: Rule = crate::hero_stats::HeroStat::FireRate.v1_rule();
 
 /// Accumulate individual signed percentage changes without allocating a list.
 #[derive(Debug)]

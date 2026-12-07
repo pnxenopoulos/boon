@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::HeroStat;
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::StaminaCooldown,
-    id: "stamina_cooldown.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::StaminaCooldown.v1_rule();
 
 /// Return the reciprocal of the adjusted regeneration rate.
 /// V1 accepts a flat rate adjustment OR one percentage adjustment. The order

@@ -118,9 +118,8 @@ impl ZiplineHistory {
         let mut reader = Reader::new(initial.serializers().get(CLASS));
         let mut tracker = Tracker::default();
         drop(initial);
-        parser.run_to_end_with_properties(
+        parser.query(&[(CLASS, PROPERTIES)])?.run_to_end(
             &HashSet::from([CLASS]),
-            &[(CLASS, PROPERTIES)],
             None,
             |ctx, _| tracker.update(ctx, &mut reader),
         )?;

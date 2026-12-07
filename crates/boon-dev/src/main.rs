@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use boon_dev::commands;
 
@@ -19,6 +19,25 @@ struct Cli {
     json: bool,
 }
 
+#[derive(Args)]
+struct TickRange {
+    /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
+    #[arg(long)]
+    tick: Option<i32>,
+    /// Filter by minimum tick
+    #[arg(long, value_name = "TICK")]
+    min_tick: Option<i32>,
+    /// Filter by maximum tick
+    #[arg(long, value_name = "TICK")]
+    max_tick: Option<i32>,
+}
+
+impl TickRange {
+    fn bounds(self) -> (Option<i32>, Option<i32>) {
+        (self.tick.or(self.min_tick), self.tick.or(self.max_tick))
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// List ability usage events from a demo
@@ -34,15 +53,8 @@ enum Commands {
         /// Maximum number of abilities to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// List ability cooldown / charge state changes from a demo
     AbilityTicks {
@@ -57,15 +69,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Verify a demo file's magic bytes and header
     Verify {
@@ -200,15 +205,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// List hero ability upgrade events (skill point spending)
     AbilityUpgrades {
@@ -223,15 +221,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Track objective entity health per tick
     Objectives {
@@ -246,15 +237,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Mid boss lifecycle events (spawn, kill, rejuv pickup/use/expire)
     MidBoss {
@@ -269,17 +253,14 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Rift (Koth) lifecycle — one row per Rift, with winner and lane
+    #[command(
+        mut_arg("min_tick", |arg| arg.help("Filter by minimum tick (on active_tick)")),
+        mut_arg("max_tick", |arg| arg.help("Filter by maximum tick (on active_tick)")),
+    )]
     Rift {
         /// Path to the demo file
         file: PathBuf,
@@ -289,15 +270,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick (on active_tick)
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick (on active_tick)
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Track neutral creep state changes (only emits rows when state changes)
     Neutrals {
@@ -312,15 +286,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Track alive lane trooper position and state per tick
     Troopers {
@@ -335,15 +302,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Track per-player cumulative permanent stat bonuses (urn/breakable pickups)
     StatModifiers {
@@ -358,15 +318,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// List item shop transactions (purchases, sells, swaps)
     ShopEvents {
@@ -381,15 +334,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
     /// Track active buff/debuff modifiers on players (applied/removed events)
     ActiveModifiers {
@@ -404,15 +350,8 @@ enum Commands {
         /// Maximum number of entries to display
         #[arg(long)]
         limit: Option<usize>,
-        /// Filter by exact tick (equivalent to --min-tick N --max-tick N)
-        #[arg(long)]
-        tick: Option<i32>,
-        /// Filter by minimum tick
-        #[arg(long, value_name = "TICK")]
-        min_tick: Option<i32>,
-        /// Filter by maximum tick
-        #[arg(long, value_name = "TICK")]
-        max_tick: Option<i32>,
+        #[command(flatten)]
+        ticks: TickRange,
     },
 }
 
@@ -426,12 +365,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::abilities(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::AbilityTicks {
@@ -439,12 +375,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::ability_ticks(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::Verify { file } => commands::verify(&file, json),
@@ -500,12 +433,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::chat(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::AbilityUpgrades {
@@ -513,12 +443,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::ability_upgrades(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::Objectives {
@@ -526,12 +453,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::objectives(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::MidBoss {
@@ -539,24 +463,18 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::mid_boss(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::Rift {
             file,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::rift(&file, summary, limit, min_tick, max_tick, json)
         }
         Commands::Neutrals {
@@ -564,12 +482,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::neutrals(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::Troopers {
@@ -577,12 +492,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::troopers(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::StatModifiers {
@@ -590,12 +502,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::stat_modifiers(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::ShopEvents {
@@ -603,12 +512,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::shop_events(&file, filter, summary, limit, min_tick, max_tick, json)
         }
         Commands::ActiveModifiers {
@@ -616,12 +522,9 @@ fn main() -> Result<()> {
             filter,
             summary,
             limit,
-            tick,
-            min_tick,
-            max_tick,
+            ticks,
         } => {
-            let min_tick = tick.or(min_tick);
-            let max_tick = tick.or(max_tick);
+            let (min_tick, max_tick) = ticks.bounds();
             commands::active_modifiers(&file, filter, summary, limit, min_tick, max_tick, json)
         }
     }

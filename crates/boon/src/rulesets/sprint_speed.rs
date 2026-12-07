@@ -2,12 +2,7 @@
 use super::Rule;
 use crate::hero_stats::{CalculationError, HeroStat};
 
-pub const V1: Rule = Rule {
-    stat: HeroStat::SprintSpeed,
-    id: "sprint_speed.v1",
-    version: 1,
-    documented_on: "2026-09-28",
-};
+pub const V1: Rule = HeroStat::SprintSpeed.v1_rule();
 
 /// Add all sprint bonuses to base sprint speed. This is the extra sprint
 /// component, not movement plus sprint. It excludes eligibility and ramp-up.

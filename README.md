@@ -1,6 +1,6 @@
 <div align="center">
 
-# Boon
+# Boon — Deadlock replay parser
 
 <p>
   <a href="https://discord.gg/WmjZHxWrCD"><img src="https://img.shields.io/discord/1466262096479129673?color=5865F2&logo=discord&logoColor=white&style=for-the-badge" alt="Discord"></a>
@@ -17,21 +17,19 @@
 
 </div>
 
+Boon reads match replays (`.dem` files) from Valve’s Deadlock in Python and Rust.
+Use it to find hero kills, follow item purchases, or track objectives over time.
+In Python, install `boon-deadlock` and import `boon` to get the results as Polars
+DataFrames. [Parse a Deadlock replay in Python](https://boon.readthedocs.io/en/latest/getting-started.html).
+
 ```python
 from boon import Demo
 
 demo = Demo("match.dem", preload=False)
-demo.load("kills", "damage")
-print(demo.players)
-print(demo.kills.head())
+print(demo.match_id)
+print(demo.kills.select("tick", "attacker_hero_id", "victim_hero_id").head())
 demo.kills.write_parquet("kills.parquet")
 ```
-
-Boon parses [Valve Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)
-Source 2 `.dem` files with a Rust parser and [PyO3](https://pyo3.rs) Python bindings.
-Python results use [Polars](https://pola.rs) DataFrames for filters, groups, joins,
-and Apache Parquet output. Optional plots use [matplotlib](https://matplotlib.org).
-Install `boon-deadlock`; import `boon` in Python or Rust.
 
 **Demo compatibility:** Use Boon **0.10.0 or earlier** for demos recorded before
 the **City Never Sleeps** update (**September 29, 2026**).
@@ -131,8 +129,8 @@ Use `boon::replay_inputs::UpgradeReader` for current upgrade tokens and
 at every completed tick. Set `emit=false` between selected ticks to keep
 last-seen history.
 
-Boon uses pbdems2 0.4.1. Resolve field keys from the current schema; do not
-store numeric field keys across parser upgrades.
+Boon uses pbdems2 to decode the Source 2 replay container. Resolve field keys
+from the current schema when you upgrade the parser. See the [Deadlock demo file internals](https://boon.readthedocs.io/en/latest/internals/index.html).
 
 <a id="quick-start"></a>
 
