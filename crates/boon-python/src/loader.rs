@@ -52,33 +52,50 @@ impl Demo {
             ));
         }
 
-        // Load small datasets together when they use the same entity class or
-        // event stream. A later property access can then use the cache instead
-        // of scanning the demo again.
-        let requested = |dataset| datasets.contains(&dataset);
-        if requested(Dataset::ZiplineNodes) || requested(Dataset::ZiplineChanges) {
+        if datasets.contains(&Dataset::ZiplineNodes) || datasets.contains(&Dataset::ZiplineChanges)
+        {
             py.detach(|| self.ensure_zipline_frames())?;
         }
-        let kill_cohort = requested(Dataset::Kills) || requested(Dataset::Abilities);
-        let controller_cohort = requested(Dataset::AbilityUpgrades)
-            || requested(Dataset::ItemPurchases)
-            || requested(Dataset::Chat);
 
-        let needs = |dataset| requested(dataset) && self.cached_datasets[dataset].is_none();
-        let load_abilities = kill_cohort && self.cached_datasets[Dataset::Abilities].is_none();
-        let load_player_ticks = needs(Dataset::PlayerTicks);
-        let load_world_ticks = needs(Dataset::WorldTicks);
-        let load_kills = kill_cohort && self.cached_datasets[Dataset::Kills].is_none();
+        let mut pending = [false; Dataset::ALL.len()];
+        let mut request = |dataset: Dataset| {
+            pending[dataset as usize] = self.cached_datasets[dataset].is_none();
+        };
+        for &dataset in datasets {
+            request(dataset);
+        }
+        // Each group shares a replay pass, even when the requested member is already cached.
+        for group in [
+            &[Dataset::Kills, Dataset::Abilities][..],
+            &[
+                Dataset::AbilityUpgrades,
+                Dataset::ItemPurchases,
+                Dataset::Chat,
+            ],
+        ] {
+            if group.iter().any(|dataset| datasets.contains(dataset)) {
+                for &dataset in group {
+                    request(dataset);
+                }
+            }
+        }
+
+        let mut take_snapshot = |dataset: Dataset| std::mem::take(&mut pending[dataset as usize]);
+        let snapshots = SnapWants {
+            player_ticks: take_snapshot(Dataset::PlayerTicks),
+            world_ticks: take_snapshot(Dataset::WorldTicks),
+            troopers: take_snapshot(Dataset::Troopers),
+        };
+        let needs = |dataset: Dataset| pending[dataset as usize];
+        let load_abilities = needs(Dataset::Abilities);
+        let load_kills = needs(Dataset::Kills);
         let load_damage = needs(Dataset::Damage);
         let load_flex_slots = needs(Dataset::FlexSlots);
-        let load_ability_upgrades =
-            controller_cohort && self.cached_datasets[Dataset::AbilityUpgrades].is_none();
-        let load_item_purchases =
-            controller_cohort && self.cached_datasets[Dataset::ItemPurchases].is_none();
-        let load_chat = controller_cohort && self.cached_datasets[Dataset::Chat].is_none();
+        let load_ability_upgrades = needs(Dataset::AbilityUpgrades);
+        let load_item_purchases = needs(Dataset::ItemPurchases);
+        let load_chat = needs(Dataset::Chat);
         let load_objectives = needs(Dataset::Objectives);
         let load_mid_boss = needs(Dataset::MidBoss);
-        let load_troopers = needs(Dataset::Troopers);
         let load_neutrals = needs(Dataset::Neutrals);
         let load_breakables = needs(Dataset::Breakables);
         let load_sinners_sacrifice = needs(Dataset::SinnersSacrifice);
@@ -89,32 +106,6 @@ impl Demo {
         let load_street_brawl_ticks = needs(Dataset::StreetBrawlTicks);
         let load_street_brawl_rounds = needs(Dataset::StreetBrawlRounds);
         let load_rift = needs(Dataset::Rift);
-
-        if !load_abilities
-            && !load_player_ticks
-            && !load_world_ticks
-            && !load_kills
-            && !load_damage
-            && !load_flex_slots
-            && !load_ability_upgrades
-            && !load_item_purchases
-            && !load_chat
-            && !load_objectives
-            && !load_mid_boss
-            && !load_troopers
-            && !load_neutrals
-            && !load_breakables
-            && !load_sinners_sacrifice
-            && !load_stat_modifier_events
-            && !load_active_modifiers
-            && !load_ability_ticks
-            && !load_urn
-            && !load_street_brawl_ticks
-            && !load_street_brawl_rounds
-            && !load_rift
-        {
-            return Ok(());
-        }
 
         // Resolve once, before advancing the parser, so acquisition failures are retryable.
         let breakable_names: HashMap<u32, String> = if load_breakables {
@@ -140,47 +131,11 @@ impl Demo {
             None
         };
 
-        // Snapshot-only loads do not need the event and entity-history pass below.
-        let only_snapshots = !load_abilities
-            && !load_kills
-            && !load_damage
-            && !load_flex_slots
-            && !load_ability_upgrades
-            && !load_item_purchases
-            && !load_chat
-            && !load_objectives
-            && !load_mid_boss
-            && !load_neutrals
-            && !load_breakables
-            && !load_sinners_sacrifice
-            && !load_stat_modifier_events
-            && !load_active_modifiers
-            && !load_ability_ticks
-            && !load_urn
-            && !load_street_brawl_ticks
-            && !load_street_brawl_rounds
-            && !load_rift;
-        if only_snapshots {
-            return py.detach(|| {
-                self.ensure_snapshots(SnapWants {
-                    player_ticks: load_player_ticks,
-                    world_ticks: load_world_ticks,
-                    troopers: load_troopers,
-                })
-            });
+        if snapshots.any() {
+            py.detach(|| self.ensure_snapshots(snapshots))?;
         }
-        // A mixed request used to collect snapshots in the serial entity/event
-        // pass, forfeiting the keyframe-segmented speedup. Keep snapshots on
-        // their dedicated parallel path, then let the remaining datasets share
-        // the filtered serial pass below.
-        if load_player_ticks || load_world_ticks || load_troopers {
-            py.detach(|| {
-                self.ensure_snapshots(SnapWants {
-                    player_ticks: load_player_ticks,
-                    world_ticks: load_world_ticks,
-                    troopers: load_troopers,
-                })
-            })?;
+        if !pending.contains(&true) {
+            return Ok(());
         }
 
         let game_directory = if load_item_purchases {
@@ -189,25 +144,11 @@ impl Demo {
             None
         };
 
-        let need_events = load_abilities
-            || load_kills
-            || load_damage
-            || load_sinners_sacrifice
-            || load_flex_slots
-            || load_item_purchases
-            || load_chat
-            || load_mid_boss
-            || load_street_brawl_rounds;
-
         // Decode only the event types consumed by the requested datasets.
         // Deadlock demos can contain hundreds of thousands of particle, sound,
         // and combat events that would otherwise be allocated and immediately
         // discarded by this pass.
         let mut event_types = HashSet::new();
-        if !self.always_events_scanned {
-            event_types.insert(Msg::KEUserMsgGameOver as u32);
-            event_types.insert(Msg::KEUserMsgBannedHeroes as u32);
-        }
         if load_kills {
             event_types.insert(Msg::KEUserMsgHeroKilled as u32);
         }
@@ -233,6 +174,12 @@ impl Demo {
         }
         if load_street_brawl_rounds {
             event_types.insert(Msg::KEUserMsgStreetBrawlScoring as u32);
+        }
+
+        let scan_match_events = !event_types.is_empty() && !self.always_events_scanned;
+        if scan_match_events {
+            event_types.insert(Msg::KEUserMsgGameOver as u32);
+            event_types.insert(Msg::KEUserMsgBannedHeroes as u32);
         }
 
         // ability_ticks needs every ability *entity* class decoded. There are
@@ -1434,7 +1381,7 @@ impl Demo {
         }
 
         // ── Run the parse pass ──
-        if need_events {
+        if !event_types.is_empty() {
             py.detach(|| {
                 self.parser.query(&properties)?.run_to_end(
                     &class_filter,
@@ -1728,7 +1675,7 @@ impl Demo {
         }
 
         // ── Store always-scanned events if found during events pass ──
-        if need_events && !self.always_events_scanned {
+        if scan_match_events {
             self.game_over = found_game_over;
             self.banned_hero_ids = Some(found_banned_heroes);
             self.always_events_scanned = true;
