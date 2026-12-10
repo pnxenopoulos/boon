@@ -1,4 +1,5 @@
 use boon_parser::ability_ticks::{ABILITY_PROPERTIES, AbilityTracker};
+use boon_parser::ability_usages::{USAGE_PROPERTIES, UsageTracker};
 use boon_parser::melee_attacks::{MELEE_CLASS, MELEE_PROPERTIES, MeleeTracker};
 use boon_parser::rift::RiftTracker;
 use boon_parser::world_position;
@@ -104,7 +105,12 @@ impl Demo {
         let load_active_modifiers = needs(Dataset::ActiveModifiers);
         let load_ability_ticks = needs(Dataset::AbilityTicks);
         let load_melee_attacks = needs(Dataset::MeleeAttacks);
+        let load_parries = needs(Dataset::Parries);
+        let load_ability_usages = needs(Dataset::AbilityUsages);
+        let track_melee = load_melee_attacks || load_parries;
         let load_urn = needs(Dataset::Urn);
+        let read_modifiers =
+            load_active_modifiers || load_urn || load_parries || load_ability_usages;
         let load_street_brawl_ticks = needs(Dataset::StreetBrawlTicks);
         let load_street_brawl_rounds = needs(Dataset::StreetBrawlRounds);
         let load_rift = needs(Dataset::Rift);
@@ -211,21 +217,27 @@ impl Demo {
             };
 
         // Build union class filter
+        let mut usage_tracker = if load_ability_usages {
+            UsageTracker::from_serializers(&self.parser.parse_send_tables().map_err(to_py_err)?)
+        } else {
+            UsageTracker::default()
+        };
+        let usage_classes: Vec<String> = usage_tracker.classes().map(str::to_owned).collect();
         let mut class_names: Vec<&str> = Vec::new();
-        if load_melee_attacks {
+        class_names.extend(usage_classes.iter().map(String::as_str));
+        if track_melee {
             class_names.push(MELEE_CLASS);
         }
-        if load_street_brawl_ticks || load_rift || load_active_modifiers || load_urn {
+        if load_street_brawl_ticks || load_rift || read_modifiers {
             class_names.push("CCitadelGameRulesProxy");
         }
         if load_abilities
             || load_kills
             || load_damage
-            || load_melee_attacks
+            || track_melee
             || load_sinners_sacrifice
             || load_mid_boss
-            || load_active_modifiers
-            || load_urn
+            || read_modifiers
         {
             class_names.push("CCitadelPlayerPawn");
         }
@@ -233,8 +245,7 @@ impl Demo {
             || load_item_purchases
             || load_chat
             || load_stat_modifier_events
-            || load_active_modifiers
-            || load_urn
+            || read_modifiers
         {
             class_names.push("CCitadelPlayerController");
         }
@@ -280,13 +291,19 @@ impl Demo {
                 || load_kills
                 || load_damage
                 || load_ability_ticks
-                || load_melee_attacks
+                || track_melee
+                || load_ability_usages
             {
                 properties.push(("CCitadelPlayerPawn", PAWN_HERO_PROPERTIES));
             }
-            if load_melee_attacks {
+            if track_melee {
                 properties.push((MELEE_CLASS, &MELEE_PROPERTIES));
             }
+            properties.extend(
+                usage_classes
+                    .iter()
+                    .map(|name| (name.as_str(), USAGE_PROPERTIES.as_slice())),
+            );
             if load_ability_ticks {
                 properties.extend(
                     ability_class_names
@@ -328,6 +345,8 @@ impl Demo {
         let mut active_modifiers_cols = columns::ActiveModifiers::default();
         let mut ability_ticks_cols = columns::AbilityTicks::default();
         let mut melee_attacks_cols = columns::MeleeAttacks::default();
+        let mut parries_cols = columns::Parries::default();
+        let mut ability_usages_cols = columns::AbilityUsages::default();
         let mut street_brawl_rounds_cols = columns::StreetBrawlRounds::default();
         let mut urn_cols = columns::Urn::default();
         let mut rift_cols = columns::Rift::default();
@@ -559,7 +578,7 @@ impl Demo {
                 }
 
                 if !keys_resolved {
-                    if load_abilities || load_kills || load_damage || load_sinners_sacrifice || load_active_modifiers || load_urn || load_ability_ticks || load_melee_attacks {
+                    if load_abilities || load_kills || load_damage || load_sinners_sacrifice || read_modifiers || load_ability_ticks || track_melee {
                         if let Some(s) = $ctx.serializers().get("CCitadelPlayerPawn") {
                             pk_hero_id = s.resolve_field_key(PAWN_HERO_PROPERTIES[0]);
                             if load_urn {
@@ -777,7 +796,7 @@ impl Demo {
                     if load_rift {
                         rifts.resolve_keys($ctx);
                     }
-                    if load_active_modifiers || load_urn {
+                    if read_modifiers {
                         modifier_clock = boon_parser::ModifierClock::resolve($ctx);
                     }
                     keys_resolved = true;
@@ -990,10 +1009,10 @@ impl Demo {
                 }
 
                 // ── Collect active_modifiers (effective, duration-aware state) ──
-                let modifier_time = if load_active_modifiers || load_urn {
+                let modifier_time = if read_modifiers {
                     modifier_clock.game_time($ctx)
                 } else { None };
-                let modifier_changes = if load_active_modifiers || load_urn {
+                let modifier_changes = if read_modifiers {
                     am_state.update($ctx, modifier_time)
                 } else { Vec::new() };
                 if load_active_modifiers {
@@ -1110,12 +1129,31 @@ impl Demo {
                         }
                     }
                 }
-                if load_melee_attacks {
+                if track_melee {
                     melee_tracker.update($ctx, pk_hero_id, |row| {
+                        if !load_melee_attacks { return; }
                         melee_attacks_cols.tick.push($ctx.tick());
                         melee_attacks_cols.hero_id.push(row.hero_id);
                         melee_attacks_cols.ability_id.push(row.ability_id);
                         melee_attacks_cols.melee_type.push(row.melee_type);
+                    });
+                }
+                if load_parries {
+                    for row in modifier_changes.iter().filter_map(|change| melee_tracker.parry($ctx, change, pk_hero_id)) {
+                        parries_cols.tick.push($ctx.tick());
+                        parries_cols.defender_hero_id.push(row.defender_hero_id);
+                        parries_cols.attacker_hero_id.push(row.attacker_hero_id);
+                        parries_cols.attacker_ability_id.push(row.attacker_ability_id);
+                        parries_cols.defender_ability_id.push(row.defender_ability_id);
+                    }
+                }
+                if load_ability_usages {
+                    usage_tracker.update($ctx, pk_hero_id, &modifier_changes, |hero, ability, kind| {
+                        ability_usages_cols.usage_id.push(ability_usages_cols.tick.len() as u64);
+                        ability_usages_cols.tick.push($ctx.tick());
+                        ability_usages_cols.hero_id.push(hero);
+                        ability_usages_cols.ability_id.push(ability);
+                        ability_usages_cols.usage_kind.push(kind);
                     });
                 }
                 if load_ability_ticks {
@@ -1866,6 +1904,12 @@ impl Demo {
         }
         if load_melee_attacks {
             melee_attacks_cols.store(&mut self.cached_datasets)?;
+        }
+        if load_parries {
+            parries_cols.store(&mut self.cached_datasets)?;
+        }
+        if load_ability_usages {
+            ability_usages_cols.store(&mut self.cached_datasets)?;
         }
 
         if load_urn {

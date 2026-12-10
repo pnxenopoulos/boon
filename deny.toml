@@ -33,9 +33,9 @@ allow = [
 multiple-versions = "warn"
 # Keep the exceptions exact so an additional version still produces a warning.
 skip = [
-    { crate = "getrandom@=0.2.17", reason = "ring and Polars' wasm support require 0.2; Polars uses 0.4 on native targets" },
-    { crate = "syn@=3.0.3", reason = "thiserror-impl requires syn 3 while PyO3 and serde_derive require syn 2" },
-    { crate = "windows-sys@=0.52.0", reason = "ring requires windows-sys 0.52 while Tokio requires 0.61" },
+    { crate = "getrandom@0.2.17", reason = "ring and Polars' wasm support require 0.2; Polars uses 0.4 on native targets" },
+    { crate = "syn@3.0.3", reason = "thiserror-impl requires syn 3 while PyO3 and serde_derive require syn 2" },
+    { crate = "windows-sys@0.52.0", reason = "ring requires windows-sys 0.52 while Tokio requires 0.61" },
 ]
 # Allow all wildcard dependencies (common in workspaces).
 wildcards = "allow"

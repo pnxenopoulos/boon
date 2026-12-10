@@ -66,6 +66,7 @@
 //! ```
 
 pub mod ability_ticks;
+pub mod ability_usages;
 pub mod catalog_names;
 pub mod data;
 pub mod demo;

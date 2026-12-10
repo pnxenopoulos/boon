@@ -101,9 +101,9 @@ Return all dataset names. You can pass these names to `load()` or access them as
 The accepted strings are:
 
 ```text
-abilities, ability_upgrades, ability_ticks, active_modifiers, breakables, chat,
+abilities, ability_upgrades, ability_ticks, ability_usages, active_modifiers, breakables, chat,
 damage, flex_slots, item_purchases, kills, melee_attacks, mid_boss, neutrals, objectives,
-player_ticks, rift, sinners_sacrifice, stat_modifier_events, troopers, urn,
+parries, player_ticks, rift, sinners_sacrifice, stat_modifier_events, troopers, urn,
 world_ticks, zipline_nodes, zipline_changes, street_brawl_ticks, street_brawl_rounds
 ```
 
@@ -1429,6 +1429,43 @@ on first access with `demo.melee_attacks` or call `demo.load("melee_attacks")`.
 | `melee_type` | `str` or null | `light`, `heavy`, `heavy_air`, or `slide`. Null for a missing or unrecognized attack type. |
 
 For the defender and the parry tick, see [Match parries to melee swings](examples.md#match-parries-to-melee-swings).
+
+---
+
+#### `parries`
+
+One row per attacker whose triggered melee swing the defender parried. The
+ordinary parry ability must apply the `Parried` modifier to the attacker on
+the swing tick or while the swing is still attacking. A single defender can
+parry several attackers. Unresolved or ambiguous swings are omitted.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `tick` | `int` | Tick the parry took effect |
+| `defender_hero_id` | `int` | Hero who parried |
+| `attacker_hero_id` | `int` | Hero whose melee was parried |
+| `attacker_ability_id` | `int` | Attacker's melee ability subclass hash, shared by their light and heavy swings |
+| `defender_ability_id` | `int` | Ability subclass hash that applied the parry |
+
+#### `ability_usages`
+
+One row per observed non-melee cast completion or successful Counterspell
+activation. A cast requires a new completion timestamp on a player-owned
+ability or item. Coverage depends on which casts the replay records in that
+field. Counterspell requires its cooldown to start and a timed effect from
+the item to be applied to its owner on the same tick.
+
+If Dynamo uses Quantum Entanglement to escape Lash's Death Slam, the two
+recorded casts can appear here. Identifying the evade requires additional
+evidence about the target and the outcome.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `usage_id` | `int` | Zero-based row ID within this replay |
+| `tick` | `int` | Tick of the observed completion or proc |
+| `hero_id` | `int` | Hero who used the ability or item |
+| `ability_id` | `int` | Ability or item subclass hash |
+| `usage_kind` | `str` | `cast` or `proc` |
 
 ---
 

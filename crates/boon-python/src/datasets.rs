@@ -43,6 +43,8 @@ pub(super) enum Dataset {
     AbilityUpgrades,
     AbilityTicks,
     MeleeAttacks,
+    Parries,
+    AbilityUsages,
     Chat,
     MidBoss,
     Objectives,
@@ -67,11 +69,13 @@ pub(super) enum Dataset {
 }
 
 impl Dataset {
-    pub(super) const ALL: [Self; 25] = [
+    pub(super) const ALL: [Self; 27] = [
         Self::Abilities,
         Self::AbilityUpgrades,
         Self::AbilityTicks,
         Self::MeleeAttacks,
+        Self::Parries,
+        Self::AbilityUsages,
         Self::Chat,
         Self::MidBoss,
         Self::Objectives,
@@ -101,6 +105,8 @@ impl Dataset {
             Self::AbilityUpgrades => "ability_upgrades",
             Self::AbilityTicks => "ability_ticks",
             Self::MeleeAttacks => "melee_attacks",
+            Self::Parries => "parries",
+            Self::AbilityUsages => "ability_usages",
             Self::Chat => "chat",
             Self::MidBoss => "mid_boss",
             Self::Objectives => "objectives",

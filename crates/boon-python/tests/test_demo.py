@@ -150,6 +150,8 @@ DATASET_COLUMNS = {
     "active_modifiers": ACTIVE_MODIFIERS_COLUMNS,
     "ability_ticks": ABILITY_TICKS_COLUMNS,
     "melee_attacks": {"tick", "hero_id", "ability_id", "melee_type"},
+    "parries": {"tick", "defender_hero_id", "attacker_hero_id", "attacker_ability_id", "defender_ability_id"},
+    "ability_usages": {"usage_id", "tick", "hero_id", "ability_id", "usage_kind"},
     "urn": URN_COLUMNS,
     "rift": RIFT_COLUMNS,
 }

@@ -595,34 +595,32 @@ print(top)
 
 ## Match parries to melee swings
 
-Each applied `Parried` modifier identifies the attacker in `hero_id` and the
-defender in `caster_hero_id`. A swing can trigger several ticks before the
-parry takes effect. Match each application to the same attacker's most recent
-swing and keep both ticks to inspect the delay.
+Use `demo.parries` to see who parried whom. Light and heavy swings share the
+attacker's melee ability ID. To recover the swing type, look up the latest
+trigger for that attacker and ability up to the confirmed parry tick.
 
 ```python
 import polars as pl
 from boon import Demo
 
 demo = Demo("132774300.dem", preload=False)
-demo.load("melee_attacks", "active_modifiers")
-parries = (
-    demo.active_modifiers
-    .filter((pl.col("modifier_id") == 2538815426) & (pl.col("event") == "applied"))
-    .select("tick", "hero_id", defender_hero_id="caster_hero_id")
-    .sort("tick")
+demo.load("parries", "melee_attacks")
+swings = demo.melee_attacks.select(
+    swing_tick="tick", attacker_hero_id="hero_id",
+    attacker_ability_id="ability_id", melee_type="melee_type",
 )
-swings = demo.melee_attacks.with_columns(swing_tick=pl.col("tick")).sort("tick")
-matched = parries.join_asof(
-    swings, on="tick", by="hero_id", strategy="backward", tolerance=5
+matched = demo.parries.sort("tick").join_asof(
+    swings.sort("swing_tick"), left_on="tick", right_on="swing_tick",
+    by=["attacker_hero_id", "attacker_ability_id"], strategy="backward",
+    check_sortedness=False,  # Both inputs are sorted by tick above.
 )
-print(matched.select("tick", "swing_tick", "hero_id", "defender_hero_id", "melee_type"))
+print(matched.filter(pl.col("tick") == 81057))
 ```
 
-The five-tick window covers all 32 parries in this replay. For example, at
-tick 81,057, Warden (25) parries Seven's (2) light melee on the swing tick.
-Choose the tolerance for your replay. A null `swing_tick` means the window
-contained no recorded swing for that attacker.
+At tick 81,057, Warden (25) parries Seven's (2) light melee on its trigger
+tick. Three other parries in this replay take effect one, three, and five ticks
+after the trigger. To inspect successful Counterspell activations, use
+`demo.ability_usages.filter(pl.col("ability_id") == 1414025773)`.
 
 <a id="street-brawl-scores"></a>
 

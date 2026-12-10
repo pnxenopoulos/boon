@@ -1650,6 +1650,23 @@ class Demo:
         ...
 
     @property
+    def ability_usages(self) -> pl.DataFrame:
+        """Non-melee cast completions and successful Counterspell procs.
+
+        Columns are usage_id, tick, hero_id, ability_id, and usage_kind (cast or proc).
+        """
+        ...
+
+    @property
+    def parries(self) -> pl.DataFrame:
+        """Confirmed melee parries, one row per parried attacker.
+
+        Columns are tick, defender_hero_id, attacker_hero_id, attacker_ability_id,
+        and defender_ability_id. The tick is when the Parried effect was applied.
+        """
+        ...
+
+    @property
     def melee_attacks(self) -> pl.DataFrame:
         """Melee swings recorded by player-owned HoldMelee abilities.
 

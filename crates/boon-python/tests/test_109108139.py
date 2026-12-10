@@ -1,10 +1,19 @@
 """Street Brawl regressions for match 109108139."""
 
+import polars as pl
 import pytest
 from boon import Demo
 from conftest import FIXTURES_DIR
 
 FIXTURE_PATH = FIXTURES_DIR / "109108139.dem"
+
+
+def test_counterspell_activations(demo: Demo) -> None:
+    procs = demo.ability_usages.filter(pl.col("ability_id") == 1414025773)
+    assert procs.select("tick", "hero_id", "usage_kind").rows() == [
+        (53135, 52, "proc"), (61223, 52, "proc"), (74183, 52, "proc"),
+    ]
+    assert demo.parries.filter(pl.col("defender_ability_id") == 1414025773).is_empty()
 
 
 @pytest.fixture(scope="module")
