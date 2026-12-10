@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update `serde_json` to 1.0.157 and PyO3 to 0.29.3 to address RustSec advisories.
+  Building the Python bindings from source now requires Rust 1.94 for Polars 0.55.
 - Add `Demo.melee_attacks` for triggered melee swings, including swings interrupted by a parry.
 
 - Use pbdems2 0.4.3 for player state mask lookups and filtered replay. Position,

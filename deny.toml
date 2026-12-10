@@ -3,14 +3,12 @@
 [advisories]
 # Check all crates (workspace + transitive) for advisories.
 version = 2
-# pyo3 0.27 (pulled in directly and transitively via pyo3-polars) has two
-# advisories fixed only in pyo3 >= 0.29. We can't upgrade yet: the latest
-# pyo3-polars (0.27.0) still pins pyo3 ^0.28, and pyo3 0.28 is also affected, so
-# no published combination reaches a fixed pyo3 while keeping pyo3-polars.
-# Re-evaluate / remove these when pyo3-polars supports pyo3 >= 0.29.
+# polars-arrow requires chrono, and polars-row enables chrono-tz via
+# polars-compute's cast feature even with Polars default features disabled.
+# Remove each exception when the corresponding upstream dependency is replaced.
 ignore = [
-    "RUSTSEC-2026-0176", # OOB read in PyList/PyTuple nth/nth_back iterators
-    "RUSTSEC-2026-0177", # missing Sync bound on PyCFunction::new_closure
+    { id = "RUSTSEC-2026-0543", reason = "Polars requires chrono; upstream maintenance notice" },
+    { id = "RUSTSEC-2026-0555", reason = "Polars requires chrono-tz; upstream maintenance notice" },
 ]
 
 [licenses]
@@ -30,16 +28,15 @@ allow = [
     "Zlib",
 ]
 
-# polars-arrow-format ships a LICENSE file (Apache-2.0) but has no SPDX
-# field in its Cargo.toml manifest.
-[[licenses.clarify]]
-name = "polars-arrow-format"
-expression = "Apache-2.0"
-license-files = [{ path = "LICENSE", hash = 0x001c7e6c }]
-
 [bans]
 # Warn on multiple versions of the same crate in the dependency tree.
 multiple-versions = "warn"
+# Keep the exceptions exact so an additional version still produces a warning.
+skip = [
+    { crate = "getrandom@=0.2.17", reason = "ring and Polars' wasm support require 0.2; Polars uses 0.4 on native targets" },
+    { crate = "syn@=3.0.3", reason = "thiserror-impl requires syn 3 while PyO3 and serde_derive require syn 2" },
+    { crate = "windows-sys@=0.52.0", reason = "ring requires windows-sys 0.52 while Tokio requires 0.61" },
+]
 # Allow all wildcard dependencies (common in workspaces).
 wildcards = "allow"
 

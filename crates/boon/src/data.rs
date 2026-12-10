@@ -141,8 +141,7 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 fn verify_bytes(bytes: &[u8], artifact: &Artifact) -> Result<()> {
-    if bytes.len() as u64 != artifact.bytes
-        || format!("{:x}", Sha256::digest(bytes)) != artifact.sha256
+    if bytes.len() as u64 != artifact.bytes || hex::encode(Sha256::digest(bytes)) != artifact.sha256
     {
         return Err(invalid("boon-data artifact size or SHA-256 does not match"));
     }
@@ -359,7 +358,7 @@ mod tests {
             .filter(|&name| name != "manifest.json")
             .map(|name| (name.into(), b"{}".to_vec()))
             .collect();
-        let fingerprint = |bytes: &[u8]| json!({"bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(bytes))});
+        let fingerprint = |bytes: &[u8]| json!({"bytes": bytes.len(), "sha256": hex::encode(Sha256::digest(bytes))});
         let artifacts: BTreeMap<_, _> = files
             .iter()
             .map(|(name, bytes)| (name, fingerprint(bytes)))

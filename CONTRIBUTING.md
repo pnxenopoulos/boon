@@ -9,7 +9,7 @@ Use this guide to set up Boon, do tests, and submit changes.
 
 ## Prerequisites
 
-- **Rust** (stable) &mdash; install with [rustup](https://rustup.rs)
+- **Rust** &mdash; 1.88 or later for the parser and CLI, 1.94 or later to build the Python bindings. Install with [rustup](https://rustup.rs).
 - **Python 3.11–3.15** &mdash; for the Python bindings
 - **cargo-nextest** &mdash; `cargo install cargo-nextest --locked`
 - **maturin** &mdash; `pip install maturin` (or `uv add maturin`)
