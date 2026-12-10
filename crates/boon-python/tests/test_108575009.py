@@ -340,6 +340,30 @@ def test_mcginnis_soul_source_matches_recorded_summary(
     assert rows.select(columns).rows() == [expected]
 
 
+def test_parried_melee_trigger_ticks(demo: Demo) -> None:
+    # The melee entities change m_flAttackTriggeredTime from zero on these ticks.
+    swings = demo.melee_attacks.filter(pl.col("tick").is_in([2828, 42610]))
+    assert swings.select("tick", "hero_id", "ability_id", "melee_type").rows() == [
+        (2828, 65, 2559648467, "heavy"),
+        (42610, 52, 511524160, "light"),
+    ]
+    assert demo.parries.filter(pl.col("tick").is_in([2828, 42610])).rows() == [
+        (2828, 79, 65, 2559648467, 664285540),
+        (42610, 79, 52, 511524160, 664285540),
+    ]
+
+
+def test_non_melee_cast_completions(demo: Demo) -> None:
+    # ImportantAbilityUsed independently names Shielded Sentry and two Ice Grenades.
+    casts = demo.ability_usages.filter(pl.col("tick").is_in([2322, 3058, 3846]))
+    assert casts.select("tick", "hero_id", "ability_id", "usage_kind").rows() == [
+        (2322, 8, 3133377790, "cast"),
+        (3058, 12, 18921423, "cast"),
+        (3846, 12, 18921423, "cast"),
+    ]
+    assert set(demo.melee_attacks["ability_id"]).isdisjoint(demo.ability_usages["ability_id"])
+
+
 @pytest.mark.parametrize("dataset", ["snapshots", "last_hits", "gold_sources"])
 def test_summary_identity_matches_the_roster(demo: Demo, summary_frames, dataset):
     roster = demo.players.select("steam_id", "hero_id")

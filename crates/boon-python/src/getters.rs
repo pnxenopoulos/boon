@@ -509,6 +509,38 @@ impl Demo {
         self.dataset_frame(py, Dataset::AbilityTicks)
     }
 
+    /// Melee swings recorded by player-owned HoldMelee abilities.
+    ///
+    /// Returns:
+    ///     Polars DataFrame with one row per triggered swing. Columns are
+    ///     ``tick`` (demo tick), ``hero_id`` (attacker), ``ability_id`` (melee
+    ///     ability subclass hash), and ``melee_type`` (light, heavy, heavy_air,
+    ///     slide, or null for an unrecognized attack type).
+    ///
+    /// Notes:
+    ///     Includes misses and parried swings. Boon loads this dataset on first access.
+    #[getter]
+    pub(crate) fn melee_attacks(&mut self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        self.dataset_frame(py, Dataset::MeleeAttacks)
+    }
+
+    /// Non-melee cast completions and successful Counterspell procs.
+    ///
+    /// Columns are usage_id, tick, hero_id, ability_id, and usage_kind (cast or proc).
+    #[getter]
+    pub(crate) fn ability_usages(&mut self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        self.dataset_frame(py, Dataset::AbilityUsages)
+    }
+
+    /// Confirmed melee parries, one row per parried attacker.
+    ///
+    /// Columns are tick, defender_hero_id, attacker_hero_id, attacker_ability_id,
+    /// and defender_ability_id. The tick is when the Parried effect was applied.
+    #[getter]
+    pub(crate) fn parries(&mut self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        self.dataset_frame(py, Dataset::Parries)
+    }
+
     /// Urn (idol) lifecycle events as a Polars DataFrame.
     ///
     /// Returns:

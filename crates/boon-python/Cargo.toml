@@ -1,7 +1,7 @@
 [package]
 name = "boon-python"
 version = "0.20.0"
-rust-version.workspace = true
+rust-version = "1.94"
 edition = "2024"
 description = "Python bindings for the Boon Deadlock demo parser"
 repository = "https://github.com/pnxenopoulos/boon"
@@ -17,9 +17,9 @@ serde_json.workspace = true
 boon_parser = { path = "../boon", package = "boon-deadlock" }
 boon-proto = { workspace = true }
 prost.workspace = true
-pyo3 = { version = "0.27", features = ["extension-module", "multiple-pymethods"] }
-pyo3-polars = "0.26"
-polars = "0.53"
+pyo3 = { version = "0.29.3", features = ["extension-module", "multiple-pymethods"] }
+pyo3-polars = "0.28"
+polars = { version = "0.55.2", default-features = false }
 
 [lints]
 workspace = true

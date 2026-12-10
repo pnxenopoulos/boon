@@ -24,6 +24,14 @@ def test_players_uses_victor_after_silver_swap(demo: Demo) -> None:
     assert roster.filter(pl.col("hero_id") == 80).is_empty()
 
 
+def test_counterspell_purchase_without_activation(demo: Demo) -> None:
+    counterspell = pl.col("ability_id") == 1414025773
+    assert demo.item_purchases.filter(counterspell).select("tick", "hero_id", "change").rows() == [
+        (81500, 3, "purchased"),
+    ]
+    assert demo.ability_usages.filter(counterspell).is_empty()
+
+
 def test_chat_uses_victor_after_silver_swap(demo: Demo) -> None:
     chat = demo.chat
     victor = chat.filter(pl.col("hero_id") == 66)

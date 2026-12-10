@@ -102,8 +102,8 @@ impl Demo {
             })?;
         self.paused_ticks = Some(
             ticks
-                .into_iter()
-                .zip(paused)
+                .iter()
+                .zip(paused.iter())
                 .filter_map(|(tick, paused)| tick.filter(|_| paused == Some(true)))
                 .collect(),
         );
@@ -657,7 +657,7 @@ impl Demo {
                             "snapshots(events=): '{name}' has no i32 tick column"
                         ))
                     })?;
-                set.extend(tick.into_iter().flatten());
+                set.extend(tick.iter().flatten());
             }
             if missing.is_empty() {
                 return Ok(set);
@@ -746,7 +746,7 @@ impl Demo {
                     "snapshots(events=): '{name}' has no i32 `tick` column"
                 ))
             })?;
-            for t in tick.into_iter().flatten() {
+            for t in tick.iter().flatten() {
                 set.insert(t);
             }
         }

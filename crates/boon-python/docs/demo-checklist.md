@@ -61,7 +61,7 @@ Choose an early, middle and late tick. Compare **each player** at each tick with
 
 Inspect the event tick and the ticks before and after it.
 Use one clear event, then a repeated event or a transition.
-Record an outcome for each of these 24 datasets:
+Record an outcome for each of these 27 datasets:
 
 | Dataset | Compare with the viewer |
 | --- | --- |
@@ -72,6 +72,9 @@ Record an outcome for each of these 24 datasets:
 | `abilities` | Player, ability, and tick. This table contains important usage events, not every cast. |
 | `ability_upgrades` | Player, ability, spent point, and resulting tier. |
 | `ability_ticks` | Cooldown and charge transitions. Retain the last row; this table records changes only. |
+| `melee_attacks` | Attacker, trigger tick, and swing type, including parried swings. |
+| `parries` | Defender, attacker, both ability IDs, and the tick the melee parry took effect. |
+| `ability_usages` | Completed casts and successful Counterspell activations. |
 | `item_purchases` | Purchase, upgrade, sale/swap, current hero, and component links by Steam ID and tick. |
 | `chat` | Text, sender, channel, and current hero, including after a hero change. |
 | `flex_slots` | Team and unlock tick. |
