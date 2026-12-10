@@ -509,6 +509,21 @@ impl Demo {
         self.dataset_frame(py, Dataset::AbilityTicks)
     }
 
+    /// Melee swings recorded by player-owned HoldMelee abilities.
+    ///
+    /// Returns:
+    ///     Polars DataFrame with one row per triggered swing. Columns are
+    ///     ``tick`` (demo tick), ``hero_id`` (attacker), ``ability_id`` (melee
+    ///     ability subclass hash), and ``melee_type`` (light, heavy, heavy_air,
+    ///     slide, or null for an unrecognized attack type).
+    ///
+    /// Notes:
+    ///     Includes misses and parried swings. Boon loads this dataset on first access.
+    #[getter]
+    pub(crate) fn melee_attacks(&mut self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        self.dataset_frame(py, Dataset::MeleeAttacks)
+    }
+
     /// Urn (idol) lifecycle events as a Polars DataFrame.
     ///
     /// Returns:

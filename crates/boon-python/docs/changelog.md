@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Demo.melee_attacks` for triggered melee swings, including swings interrupted by a parry.
+
 - Use pbdems2 0.4.3 for player state mask lookups and filtered replay. Position,
   combat, ability, and zipline queries now decode only their selected fields
   and can skip unrelated entity updates when the recording supplies their lengths.

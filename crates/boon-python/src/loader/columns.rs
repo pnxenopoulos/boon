@@ -139,6 +139,12 @@ columns! {
         caster_hero_id: i64,
         stacks: i32,
     };
+    MeleeAttacks {
+        tick: i32,
+        hero_id: i64,
+        ability_id: u32,
+        melee_type: Option<&'static str>,
+    };
     AbilityTicks {
         tick: i32,
         hero_id: i64,

@@ -149,6 +149,7 @@ DATASET_COLUMNS = {
     "stat_modifier_events": STAT_MODIFIER_EVENTS_COLUMNS,
     "active_modifiers": ACTIVE_MODIFIERS_COLUMNS,
     "ability_ticks": ABILITY_TICKS_COLUMNS,
+    "melee_attacks": {"tick", "hero_id", "ability_id", "melee_type"},
     "urn": URN_COLUMNS,
     "rift": RIFT_COLUMNS,
 }

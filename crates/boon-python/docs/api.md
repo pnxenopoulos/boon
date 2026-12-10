@@ -102,7 +102,7 @@ The accepted strings are:
 
 ```text
 abilities, ability_upgrades, ability_ticks, active_modifiers, breakables, chat,
-damage, flex_slots, item_purchases, kills, mid_boss, neutrals, objectives,
+damage, flex_slots, item_purchases, kills, melee_attacks, mid_boss, neutrals, objectives,
 player_ticks, rift, sinners_sacrifice, stat_modifier_events, troopers, urn,
 world_ticks, zipline_nodes, zipline_changes, street_brawl_ticks, street_brawl_rounds
 ```
@@ -1397,6 +1397,8 @@ exists for each ability that a player owns. These entities include movement
 abilities such as jump, dash, and slide. Use `slot` to remove these abilities
 from the result.
 
+For the tick and type of a melee swing, use `melee_attacks`.
+
 Not loaded by default. Access this property or call `load("ability_ticks")` explicitly.
 
 | Column | Type | Description |
@@ -1410,6 +1412,23 @@ Not loaded by default. Access this property or call `load("ability_ticks")` expl
 | `remaining_charges` | `int` | Charges  available |
 | `charge_recharge_start` | `float` | Game time the regenerating charge started |
 | `charge_recharge_end` | `float` | Game time the regenerating charge completes |
+
+---
+
+#### `melee_attacks`
+
+Boon emits one row when a player-owned `CCitadel_Ability_HoldMelee` records a
+new attack trigger. Swings include hits, misses, and parries. Load this frame
+on first access with `demo.melee_attacks` or call `demo.load("melee_attacks")`.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `tick` | `int` | Demo tick when the swing triggered |
+| `hero_id` | `int` | Attacker's hero ID |
+| `ability_id` | `int` | Melee ability subclass hash |
+| `melee_type` | `str` or null | `light`, `heavy`, `heavy_air`, or `slide`. Null for a missing or unrecognized attack type. |
+
+For the defender and the parry tick, see [Match parries to melee swings](examples.md#match-parries-to-melee-swings).
 
 ---
 

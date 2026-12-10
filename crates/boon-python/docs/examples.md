@@ -593,6 +593,37 @@ top = (
 print(top)
 ```
 
+## Match parries to melee swings
+
+Each applied `Parried` modifier identifies the attacker in `hero_id` and the
+defender in `caster_hero_id`. A swing can trigger several ticks before the
+parry takes effect. Match each application to the same attacker's most recent
+swing and keep both ticks to inspect the delay.
+
+```python
+import polars as pl
+from boon import Demo
+
+demo = Demo("132774300.dem", preload=False)
+demo.load("melee_attacks", "active_modifiers")
+parries = (
+    demo.active_modifiers
+    .filter((pl.col("modifier_id") == 2538815426) & (pl.col("event") == "applied"))
+    .select("tick", "hero_id", defender_hero_id="caster_hero_id")
+    .sort("tick")
+)
+swings = demo.melee_attacks.with_columns(swing_tick=pl.col("tick")).sort("tick")
+matched = parries.join_asof(
+    swings, on="tick", by="hero_id", strategy="backward", tolerance=5
+)
+print(matched.select("tick", "swing_tick", "hero_id", "defender_hero_id", "melee_type"))
+```
+
+The five-tick window covers all 32 parries in this replay. For example, at
+tick 81,057, Warden (25) parries Seven's (2) light melee on the swing tick.
+Choose the tolerance for your replay. A null `swing_tick` means the window
+contained no recorded swing for that attacker.
+
 <a id="street-brawl-scores"></a>
 
 ## Read Boon Street Brawl round scores

@@ -12,6 +12,7 @@ ALL_DATASETS = [
     "abilities",
     "ability_upgrades",
     "ability_ticks",
+    "melee_attacks",
     "active_modifiers",
     "chat",
     "damage",

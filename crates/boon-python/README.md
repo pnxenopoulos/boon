@@ -116,7 +116,7 @@ in that release. See the [plotting guide](https://boon.readthedocs.io/en/latest/
 ## Boon Python features
 
 - Parse Deadlock `.dem` files at native speed with Rust
-- 24 built-in datasets covering players, combat, economy, objectives, and map state
+- 25 built-in datasets covering players, combat, economy, objectives, and map state
 - Access to match metadata, player info, entity state, game events, and post-match summaries
 - Dataset results use [Polars](https://pola.rs) DataFrames
 - Bundled `boon` command-line tool for quick demo inspection

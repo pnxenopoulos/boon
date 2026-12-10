@@ -1650,6 +1650,21 @@ class Demo:
         ...
 
     @property
+    def melee_attacks(self) -> pl.DataFrame:
+        """Melee swings recorded by player-owned HoldMelee abilities.
+
+        Returns:
+            Polars DataFrame with one row per triggered swing. Columns are
+            ``tick`` (demo tick), ``hero_id`` (attacker), ``ability_id`` (melee
+            ability subclass hash), and ``melee_type`` (light, heavy, heavy_air,
+            slide, or null for an unrecognized attack type).
+
+        Notes:
+            Includes misses and parried swings. Boon loads this dataset on first access.
+        """
+        ...
+
+    @property
     def urn(self) -> pl.DataFrame:
         """Urn (idol) lifecycle events as a Polars DataFrame.
 

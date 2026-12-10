@@ -78,6 +78,7 @@ pub mod heroes;
 pub mod hitgroups;
 pub mod io;
 pub mod lifestates;
+pub mod melee_attacks;
 pub mod modifier_state;
 pub mod patron_phases;
 pub mod player_states;

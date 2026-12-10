@@ -340,6 +340,15 @@ def test_mcginnis_soul_source_matches_recorded_summary(
     assert rows.select(columns).rows() == [expected]
 
 
+def test_parried_melee_trigger_ticks(demo: Demo) -> None:
+    # The melee entities change m_flAttackTriggeredTime from zero on these ticks.
+    swings = demo.melee_attacks.filter(pl.col("tick").is_in([2828, 42610]))
+    assert swings.select("tick", "hero_id", "ability_id", "melee_type").rows() == [
+        (2828, 65, 2559648467, "heavy"),
+        (42610, 52, 511524160, "light"),
+    ]
+
+
 @pytest.mark.parametrize("dataset", ["snapshots", "last_hits", "gold_sources"])
 def test_summary_identity_matches_the_roster(demo: Demo, summary_frames, dataset):
     roster = demo.players.select("steam_id", "hero_id")
