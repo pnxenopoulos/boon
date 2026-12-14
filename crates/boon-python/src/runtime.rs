@@ -311,7 +311,7 @@ impl Demo {
             .parser
             .query(&[
                 ("CCitadelPlayerPawn", &POSITION_PAWN_PATHS),
-                ("CCitadelPlayerController", &[PAWN_HANDLE_PATH]),
+                ("CCitadelPlayerController", &PAWN_HANDLE_PATHS),
             ])
             .map_err(to_py_err)?;
         let mut merged = PlayerPositionCols::default();
@@ -475,70 +475,102 @@ impl Demo {
         segment_count: usize,
         workers: usize,
     ) -> PyResult<SnapshotFrames> {
-        let barriers = self.barrier_timeline(wants)?;
-        let mut classes: Vec<&str> = Vec::new();
-        if wants.player_ticks {
-            classes.push("CCitadelPlayerPawn");
-            classes.push("CCitadelPlayerController");
-        }
-        if wants.world_ticks {
-            classes.push("CCitadelGameRulesProxy");
-        }
-        if wants.troopers {
-            classes.push("CNPC_Trooper");
-            classes.push("CNPC_TrooperBoss");
-        }
         // Resolve all field keys once from the send-table serializers.
         let init = self.parser.parse_init().map_err(to_py_err)?;
+        let mut pawn = Vec::new();
+        let mut controller = vec![boon_parser::replay_inputs::UpgradeReader::PATH];
         let keys = SnapKeys {
             ammo: if wants.player_ticks {
                 AmmoKeys::resolve(&init)
             } else {
                 AmmoKeys::default()
             },
-            pt: PtKeys::resolve(&init),
+            pt: if wants.player_ticks {
+                PtKeys::resolve_with_paths(&init, |p| pawn.push(p), |p| controller.push(p))
+            } else {
+                PtKeys::default()
+            },
             wk: WkKeys::resolve(&init),
             tk: TkKeys::resolve(&init),
         };
         drop(init);
-        classes.extend(keys.ammo.classes());
-        let filter: HashSet<&str> = classes.into_iter().collect();
+        let mut properties: Vec<(&str, &[&str])> = Vec::new();
+        if wants.player_ticks {
+            properties.push(("CCitadelPlayerPawn", &pawn));
+            properties.push(("CCitadelPlayerController", &controller));
+            properties.extend(
+                keys.ammo
+                    .classes()
+                    .map(|class| (class, AmmoKeys::PATHS.as_slice())),
+            );
+        }
+        if wants.world_ticks {
+            properties.push(("CCitadelGameRulesProxy", &WkKeys::PATHS));
+        }
+        let mut filter: HashSet<&str> = properties.iter().map(|&(class, _)| class).collect();
+        if wants.troopers {
+            // Keep the serial trooper reader's full fields even on mixed requests.
+            filter.extend(TROOPER_CLASSES);
+        }
+        let query = self.parser.query(&properties).map_err(to_py_err)?;
 
         let offsets = self.parser.full_packet_offsets().map_err(to_py_err)?;
         let n = segment_count.min(offsets.len().max(1));
         let ranges = segment_ranges(&offsets, n);
-        let collect = |ranges: &[(Option<usize>, i32)]| -> PyResult<SnapshotFrames> {
+        let collect = |ranges: &[(Option<usize>, i32)]| -> PyResult<SegSnap> {
             let mut cols = SegSnap::default();
             for &(start, end_tick) in ranges {
-                self.parser
+                query
                     .decode_segment(start, end_tick, &filter, |ctx| {
                         if pred.matches(ctx.tick()) {
-                            cols.collect_tick(ctx, &keys, wants, barriers);
+                            cols.collect_tick(ctx, &keys, wants);
                         }
                     })
                     .map_err(to_py_err)?;
             }
-            cols.into_frames(wants)
+            Ok(cols)
         };
 
         let workers = workers.min(n);
         if workers == 1 {
-            return collect(&ranges);
+            let barriers = self.barrier_timeline(wants)?;
+            return collect(&ranges)?.into_frames(wants, barriers);
         }
+        let overlap = wants.player_ticks
+            && self.cached_barriers.get().is_none()
+            && pred.is_sparse(self.total_ticks);
         std::thread::scope(|scope| {
+            // Group the same keyframe ranges so restart points never change.
+            let workers = workers - usize::from(overlap);
             let cut = |worker: usize| (worker * n).div_ceil(workers);
-            let handles: Vec<_> = (0..workers)
-                .map(|i| {
-                    let group = &ranges[cut(i)..cut(i + 1)];
-                    scope.spawn(move || collect(group))
-                })
-                .collect();
+            let groups = (0..workers).map(|i| &ranges[cut(i)..cut(i + 1)]);
             let mut merged = (None, None, None);
-            for handle in handles {
-                let (pt, wt, tr) = handle.join().expect("snapshot segment thread panicked")?;
+            let mut append = |(pt, wt, tr): SnapshotFrames| {
                 append_snapshot_frame(&mut merged.0, pt)?;
                 append_snapshot_frame(&mut merged.1, wt)?;
-                append_snapshot_frame(&mut merged.2, tr)?;
+                append_snapshot_frame(&mut merged.2, tr)
+            };
+            if overlap {
+                // The caller can build the timeline while the workers collect
+                // a small number of rows. Join in replay order.
+                let handles: Vec<_> = groups
+                    .map(|group| scope.spawn(move || collect(group)))
+                    .collect();
+                let barriers = self.barrier_timeline(wants)?;
+                for handle in handles {
+                    let cols = handle.join().expect("snapshot segment thread panicked")?;
+                    append(cols.into_frames(wants, barriers)?)?;
+                }
+            } else {
+                // Dense exports need every worker. Finish frames in the worker
+                // so temporary column buffers can be released immediately.
+                let barriers = self.barrier_timeline(wants)?;
+                let handles: Vec<_> = groups
+                    .map(|group| scope.spawn(move || collect(group)?.into_frames(wants, barriers)))
+                    .collect();
+                for handle in handles {
+                    append(handle.join().expect("snapshot segment thread panicked")?)?;
+                }
             }
             Ok(merged)
         })
@@ -564,9 +596,9 @@ impl Demo {
                 wk: WkKeys::resolve(&ctx),
                 tk: TkKeys::resolve(&ctx),
             };
-            cols.collect_tick(&ctx, &keys, wants, barriers);
+            cols.collect_tick(&ctx, &keys, wants);
         }
-        cols.into_frames(wants)
+        cols.into_frames(wants, barriers)
     }
 
     /// Get requested datasets at a small set of ticks with direct seeks.

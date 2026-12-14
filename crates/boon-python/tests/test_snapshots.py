@@ -57,6 +57,47 @@ def test_barrier_snapshots_match_serial_reference(
     )
 
 
+def test_filtered_snapshots_match_full_field_seeks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check all fields, including inventories, ammo, and barriers on cold and warm reads."""
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", "4")
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    datasets = ["player_ticks", "world_ticks"]
+    ticks = [1000, 10000, 120001, 187554]
+    # A window forces segment playback even for four ticks. Keep the direct
+    # seeks as an independent reference that decodes all entity fields.
+    cold = parsed.snapshots(datasets, ticks=ticks, start_tick=ticks[0])
+    warm = parsed.snapshots(datasets, ticks=ticks, start_tick=ticks[0])
+    reference = parsed.snapshots(datasets, ticks=ticks)
+    for dataset in datasets:
+        assert reference[dataset]["tick"].unique().sort().to_list() == ticks
+        for result in (cold, warm):
+            assert_frame_equal(result[dataset], reference[dataset], check_exact=True)
+
+
+def test_spectating_player_keeps_hero_snapshot_and_position(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # At 120001 hero 79's m_hPawn points at a CCitadelObserverPawn.
+    # m_hHeroPawn still references the dead hero with its actual stats.
+    tick = 120001
+    players = demo.player_ticks.filter(pl.col("tick") == tick)
+    assert players.height == players["steam_id"].n_unique() == 12
+    hero = players.filter(pl.col("hero_id") == 79)
+    assert hero.select(
+        "is_alive", "lifestate", "health", "level", "gold_net_worth"
+    ).rows() == [(False, 2, 0, 30, 31970)]
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", "4")
+    # More than four ticks exercises the filtered position-only reader.
+    positions = demo._player_positions(list(range(tick - 2, tick + 3)))
+    assert_frame_equal(
+        positions.filter(pl.col("tick") == tick).sort("hero_id"),
+        players.select("tick", "hero_id", "x", "y").sort("hero_id"),
+        check_exact=True,
+    )
+
+
 @pytest.mark.parametrize(("samples", "segments"), [(3, 1), (15, 1), (15, 4)])
 def test_player_positions_match_snapshot_columns(
     demo: Demo, monkeypatch: pytest.MonkeyPatch, samples: int, segments: int

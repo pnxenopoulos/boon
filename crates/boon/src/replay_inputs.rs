@@ -29,7 +29,8 @@ pub struct UpgradeReader {
 }
 
 impl UpgradeReader {
-    const PATH: &str = "m_PlayerDataGlobal.m_vecUpgrades";
+    /// Controller subtree required when running with a property filter.
+    pub const PATH: &str = "m_PlayerDataGlobal.m_vecUpgrades";
 
     /// Use the player controller serializer, or `None` if it is absent.
     pub fn new(serializer: Option<&Serializer>) -> Self {
@@ -71,12 +72,15 @@ struct ControllerKeys {
 }
 
 impl ControllerKeys {
+    const PATHS: [&str; 3] = ["m_steamID", "m_hPawn", "m_hHeroPawn"];
+
     fn resolve(serializer: Option<&Serializer>) -> Self {
-        let key = |name| serializer.and_then(|s| s.resolve_field_key(name));
+        let [steam_id, pawn, hero_pawn] =
+            Self::PATHS.map(|name| serializer.and_then(|s| s.resolve_field_key(name)));
         Self {
-            steam_id: key("m_steamID"),
-            pawn: key("m_hPawn"),
-            hero_pawn: key("m_hHeroPawn"),
+            steam_id,
+            pawn,
+            hero_pawn,
         }
     }
 }
@@ -181,18 +185,34 @@ pub struct EnemyMinimap {
 }
 
 impl EnemyMinimap {
+    const TEAM_PATHS: [&str; 2] = ["m_iTeamNum", "m_vecFOWEntities"];
+    const PAWN_PATHS: [&str; 2] = [
+        "m_iTeamNum",
+        "m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID",
+    ];
+
+    /// Fields required by this reader for a filtered [`crate::Parser::query`].
+    /// Keep the entire FOW vector because its entries are indexed at runtime.
+    pub const PROPERTIES: [(&'static str, &'static [&'static str]); 3] = [
+        ("CCitadelTeam", &Self::TEAM_PATHS),
+        ("CCitadelPlayerPawn", &Self::PAWN_PATHS),
+        ("CCitadelPlayerController", &ControllerKeys::PATHS),
+    ];
+
     /// Resolve the replay's team, pawn, and controller field keys once.
     pub fn new(serializers: &SerializerContainer) -> Self {
         let team = serializers.get("CCitadelTeam");
         let pawn = serializers.get("CCitadelPlayerPawn");
+        let [team_num, count] =
+            Self::TEAM_PATHS.map(|path| team.and_then(|s| s.resolve_field_key(path)));
+        let [pawn_team, hero] =
+            Self::PAWN_PATHS.map(|path| pawn.and_then(|s| s.resolve_field_key(path)));
         Self {
             serializer: team.cloned(),
-            team: team.and_then(|s| s.resolve_field_key("m_iTeamNum")),
-            count: team.and_then(|s| s.resolve_field_key("m_vecFOWEntities")),
-            hero: pawn.and_then(|s| {
-                s.resolve_field_key("m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID")
-            }),
-            pawn_team: pawn.and_then(|s| s.resolve_field_key("m_iTeamNum")),
+            team: team_num,
+            count,
+            hero,
+            pawn_team,
             controller: ControllerKeys::resolve(serializers.get("CCitadelPlayerController")),
             entries: Vec::new(),
             last_seen: HashMap::new(),

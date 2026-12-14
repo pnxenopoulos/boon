@@ -15,6 +15,7 @@ from boon import (
     rulesets,
     snapshots,
     stats,
+    win_prob,
 )
 from boon._boon import (
     Demo,
@@ -56,6 +57,7 @@ Demo.in_combat = stats.in_combat
 Demo.kill_participation = stats.kill_participation
 Demo.teamfights = stats.teamfights
 Demo.time_dead = stats.time_dead
+Demo.win_probability = win_prob.win_probability
 
 __all__ = [
     "AbilityStat",
@@ -86,4 +88,5 @@ __all__ = [
     "patron_phase_names",
     "stats",
     "team_names",
+    "win_prob",
 ]

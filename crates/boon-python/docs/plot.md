@@ -9,7 +9,7 @@ fig, ax = plot.summary(demo, version=version, title="League Final", builds=True)
 fig.savefig("summary.png", dpi=160, bbox_inches="tight")
 ```
 
-Use `boon.plot` for match summaries, team totals, and map positions.
+Use `boon.plot` for match summaries, team totals, win probability, and map positions.
 Each function returns a matplotlib `(fig, ax)` pair.
 Use `ax` to add details. Use `fig.savefig(...)` to save a plot.
 
@@ -105,6 +105,23 @@ Boon does not add time samples. Missing values or players leave gaps.
 Summary and timeline values come from the post-match message.
 These values do not come from combat events. A missing summary produces an error.
 Timelines need no catalogs or images.
+
+## Plot win probability
+
+```python
+from boon import Demo, plot
+
+demo = Demo("match.dem", preload=False)
+fig, ax = plot.win_probability(demo, every=64)
+fig.savefig("win-probability.png", dpi=160, bbox_inches="tight")
+```
+
+The line shows Archmother's estimated chance of winning. Blue shading
+favors Archmother, and gold favors Hidden King. Dashed portions mark
+incomplete player observations. The horizontal axis uses match time when
+available and active recording time otherwise. The line ends at the last
+sample before game over. The model and chart need no image downloads.
+Use {ref}`demo.win_probability() <win-probability>` to inspect individual rows.
 
 <a id="positions"></a>
 

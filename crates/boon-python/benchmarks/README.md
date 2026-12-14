@@ -22,8 +22,8 @@ and entity decoding. Profile an expensive Boon workload before choosing which
 of those microbenchmarks to optimize. See [RESULTS.md](RESULTS.md) for a measured
 Boon baseline and its limits, and [SNAPSHOT_RESULTS.md](SNAPSHOT_RESULTS.md) for
 the snapshot allocation and preload comparison. See
-[PROPERTY_FILTER_RESULTS.md](PROPERTY_FILTER_RESULTS.md) for combat and ability-state
-filtering results and full-decoding controls.
+[PROPERTY_FILTER_RESULTS.md](PROPERTY_FILTER_RESULTS.md) for measurements of
+player states, enemy minimap history, and player and world snapshots.
 
 ## Build and measure the Python API
 
@@ -80,7 +80,17 @@ uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
 uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
   --case minimap/single --case minimap/sampled \
   --output ../../target/benchmarks/minimap.json
+
+# Player states and mixed snapshots for in-play win probability.
+uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
+  --case states/sampled --case snapshot/mixed \
+  --output ../../target/benchmarks/state.json
 ```
+
+`states/sampled` uses the newest verified local catalog, which must provide
+modifier states. A separate parser selects recorded world ticks every 64 ticks
+before timing. `snapshot/mixed` reads player ticks, world ticks, and ziplines
+every 4,096 ticks in one request.
 
 `names/cold` clears parsed-map caches before every sample. `names/warm` fills
 those caches outside the timer. The two cases include the public functions' normal local

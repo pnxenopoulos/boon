@@ -117,17 +117,21 @@ impl Demo {
             if selected.as_ref().is_some_and(HashSet::is_empty) {
                 return MinimapCols::default().into_frame().map(PyDataFrame);
             }
+            // Last-seen history needs every tick from signon, but nothing
+            // after the final requested tick. Segment ends are exclusive.
+            let end = selected
+                .as_ref()
+                .and_then(|ticks| ticks.iter().max())
+                .map_or(i32::MAX, |last| last.saturating_add(1));
             let init = self.parser.parse_init().map_err(to_py_err)?;
             let mut reader = EnemyMinimap::new(init.serializers());
-            let filter = HashSet::from([
-                "CCitadelTeam",
-                "CCitadelPlayerPawn",
-                "CCitadelPlayerController",
-            ]);
+            let filter = HashSet::from(EnemyMinimap::PROPERTIES.map(|(name, _)| name));
             let mut cols = MinimapCols::default();
             let mut last_sample: Option<i32> = None;
             self.parser
-                .run_to_end_filtered(&filter, |ctx| {
+                .query(&EnemyMinimap::PROPERTIES)
+                .map_err(to_py_err)?
+                .decode_segment(None, end, &filter, |ctx| {
                     let tick = ctx.tick();
                     let selected_tick = selected.as_ref().is_none_or(|set| set.contains(&tick));
                     let stride_tick =

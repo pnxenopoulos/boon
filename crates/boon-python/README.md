@@ -63,8 +63,9 @@ demo = Demo("match.dem", preload=False)
 print(demo.match_id, demo.map_name, demo.total_clock_time)
 print(hero_names(version="6712"))
 
-players = demo.snapshots("players", ticks=[10000, 20000])
+players = demo.snapshots("player_ticks", ticks=[10000, 20000])
 print(players.select("tick", "steam_id", "hero_id", "health"))
+print(demo.win_probability(every=64).head())  # Standard 6v6 matches
 print(Demo.available_datasets())
 ```
 
@@ -104,6 +105,8 @@ fig, ax = plot.summary(demo, version="6795", builds=True)
 fig.savefig("summary.png")
 fig, ax = plot.timeline(demo, "net_worth")
 fig.savefig("souls.png")
+fig, ax = plot.win_probability(demo)
+fig.savefig("win-probability.png")
 fig, ax = plot.positions(demo, tick=10000, version="6795", ziplines=True)
 fig.savefig("positions.png")
 ```

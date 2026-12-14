@@ -482,6 +482,46 @@ window (the denominator is the team's kills in the same window).
 | `team_kills` | `int` | Total kills by the player's team (in the window) |
 | `kill_participation` | `float` | `(kills + assists) / team_kills`, or null if the team had zero kills |
 
+(win-probability)=
+#### `win_probability()`
+
+```python
+import polars as pl
+
+scores = demo.win_probability()                    # Every 64 ticks
+selected = demo.win_probability(ticks=[1000, 60001])
+complete = scores.filter(pl.col("players_complete"))
+```
+
+Estimate each team's chance of winning a standard 6v6 match. Boon bundles
+[`model/glm-win/1.0`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model%2Fglm-win%2F1.0)
+as `boon.win_prob.DEFAULT_MODEL`. The spelling `model/glm-win/v1.0` selects
+the same model. Scoring works offline without a catalog or training libraries.
+Street Brawl is unsupported.
+
+Use a positive `every` stride or request exact `ticks`. The output has one
+row per selected active tick in chronological order. Boon skips paused ticks,
+ticks without world state, and ticks at or after the game-over event.
+
+| Column | Description |
+| --- | --- |
+| `tick` | Recorded replay tick |
+| `elapsed_seconds` | Active recording time used by the model, excluding pauses |
+| `archmother_win_probability` | Probability that Archmother (team 3) wins, from 0 to 1 |
+| `hidden_king_win_probability` | Probability that Hidden King (team 2) wins, equal to one minus Archmother's probability |
+| `players_complete` | Both teams have six distinct observed heroes matching the draft |
+
+The GLM uses the fixed draft, team differences in net worth, living heroes,
+health and level, and the latest observed walker, barracks, shrine and patron
+states. The weights for net worth and living heroes change between minutes
+10 and 30 of active recording time. The score never uses the eventual winner.
+
+When a hero is missing, the model drops the player comparisons for that tick.
+The draft and observed objectives still contribute. A change in coverage can
+therefore cause a jump even when no objective changed hands. An incomplete
+draft contributes zero, and heroes unseen during training have zero draft weight.
+See {doc}`plot` for the timeline.
+
 (time-dead)=
 #### `time_dead()`
 
@@ -823,7 +863,9 @@ demo.player_ticks  # polars.DataFrame
 ```
 
 Recorded state for each player. Returns one row for each player at each tick.
-Rows where the pawn is not found or `hero_id == 0` are skipped.
+Boon uses `m_hHeroPawn` to keep dead heroes in the dataset while their players
+spectate. If that handle cannot resolve a player pawn with a nonzero hero ID,
+Boon tries `m_hPawn`. If neither handle resolves a hero, Boon skips the row.
 Boon loads this dataset on first access.
 
 Barrier values come from recorded packet changes. The first player snapshot

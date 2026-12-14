@@ -1,6 +1,6 @@
 [package]
 name = "boon-python"
-version = "0.20.0"
+version = "0.21.0"
 rust-version = "1.94"
 edition = "2024"
 description = "Python bindings for the Boon Deadlock demo parser"

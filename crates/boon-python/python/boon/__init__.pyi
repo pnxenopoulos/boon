@@ -10,6 +10,7 @@ from pathlib import Path
 import polars as pl
 
 from . import data as data
+from . import win_prob as win_prob
 from .ability_stats import AbilityStat as AbilityStat
 from .ability_stats import AbilityStatResult as AbilityStatResult
 from .ability_stats import ImbueResult as ImbueResult
@@ -829,6 +830,31 @@ class Demo:
         Raises:
             ValueError: If the demo has no game-over event, in which case regulation
                 time (and therefore this metric) is undefined.
+        """
+        ...
+
+    def win_probability(
+        self,
+        /,
+        *,
+        ticks: int | Sequence[int] | None = None,
+        every: int | None = None,
+        model: str = win_prob.DEFAULT_MODEL,
+    ) -> pl.DataFrame:
+        """Estimate in-play win probabilities for both teams in a 6v6 demo.
+
+        Args:
+            ticks: Exact ticks to score. Omit when using every.
+            every: Sample every N recorded ticks. Defaults to 64.
+            model: Bundled GLM release, defaulting to model/glm-win/1.0.
+
+        Returns:
+            A frame with tick, elapsed_seconds, archmother_win_probability,
+            hidden_king_win_probability and players_complete. Excludes pauses
+            and game-over or later ticks.
+
+        Raises:
+            ValueError: Unsupported game mode, model or invalid tick selection.
         """
         ...
 

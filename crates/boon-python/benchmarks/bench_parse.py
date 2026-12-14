@@ -37,7 +37,7 @@ NAME_FUNCTIONS = (
     "modifier_names",
     "breakable_names",
 )
-SNAPSHOTS = ("single", "sparse", "many", "window", "sampled", "kills")
+SNAPSHOTS = ("single", "sparse", "many", "window", "sampled", "mixed", "kills")
 DEFAULT_CASES = (
     "construct",
     "load/combat",
@@ -63,6 +63,7 @@ def cases() -> list[str]:
         *(f"dataset/{name}" for name in (*Demo.available_datasets(), "players", "banned_heroes")),
         *(f"{mode}/{name}" for mode in ("load", "sequential", "cached") for name in GROUPS),
         *(f"snapshot/{name}" for name in SNAPSHOTS),
+        *(["states/sampled"] if hasattr(Demo, "player_states") else []),
         *(["minimap/single", "minimap/sampled"] if hasattr(Demo, "enemy_minimap_ticks") else []),
         *(f"derived/{name}" for name in DERIVED),
     ]
@@ -108,7 +109,7 @@ def open_demo(path: Path, preload: bool = False) -> Any:
     return demo
 
 
-def execute(demo: Any, case: str) -> Any:
+def execute(demo: Any, case: str, **options: Any) -> Any:
     import boon
 
     mode, _, name = case.partition("/")
@@ -126,7 +127,11 @@ def execute(demo: Any, case: str) -> Any:
             demo.load(*GROUPS[name])
         return {dataset: getattr(demo, dataset) for dataset in GROUPS[name]}
     if mode == "snapshot":
+        if name == "mixed":
+            return demo.snapshots(["player_ticks", "world_ticks", "ziplines"], every=4096)
         return {"player_ticks": demo.snapshots(**snapshot_args(demo, name))}
+    if mode == "states":
+        return {"player_states": demo.player_states(**options)}
     if mode == "minimap":
         query = {"ticks": [demo.total_ticks // 2]} if name == "single" else {"every": 64}
         return {"enemy_minimap_ticks": demo.enemy_minimap_ticks(**query)}
@@ -175,9 +180,17 @@ def describe(value: Any) -> tuple[Any, int]:
 
 
 def measure(path: Path, case: str, repeat: int, warmup: int) -> dict:
-    from boon import names
+    from boon import data, names
 
     warm_file(path)
+    options = {}
+    if case == "states/sampled":
+        # Exact state queries reject missing ticks. Select recorded ticks on
+        # a separate instance so every measured parser starts fresh.
+        ticks = open_demo(path).snapshots("world_ticks", every=64, start_tick=0)["tick"].to_list()
+        if not ticks:
+            raise RuntimeError("no world ticks available for player states")
+        options = {"ticks": ticks, "data_version": data.local_versions()[0]["client_version"]}
     samples, expected, sizes = [], None, []
     for iteration in range(-warmup, repeat):
         gc.collect()
@@ -192,7 +205,7 @@ def measure(path: Path, case: str, repeat: int, warmup: int) -> dict:
         elif case == "names/warm":
             execute(demo, case)
         cpu, start = time.process_time_ns(), time.perf_counter_ns()
-        result = execute(demo, case)
+        result = execute(demo, case, **options)
         finish, cpu_end = time.perf_counter_ns(), time.process_time_ns()
         output, size = describe(result)
         if expected is not None and output != expected:
@@ -247,7 +260,10 @@ def offline_catalogs(case: str) -> Iterator[dict]:
     error = data.DataError("benchmark requires local catalogs; run `boon get` before measuring")
     with patch("boon.data._request", side_effect=error):
         catalogs = {}
-        if case.startswith("names/") or case in ("dataset/breakables", "dataset/banned_heroes"):
+        if case.startswith(("names/", "states/")) or case in (
+            "dataset/breakables",
+            "dataset/banned_heroes",
+        ):
             entries = data.local_versions()
             if not entries:
                 raise data.DataError("no verified local catalogs; run `boon get` before measuring")

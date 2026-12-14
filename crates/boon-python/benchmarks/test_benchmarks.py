@@ -115,13 +115,14 @@ def test_comparison_rejects_missing_cases_and_mismatched_harness():
         compare(baseline, candidate)
 
 
-def test_offline_guard_prevents_implicit_download(monkeypatch, tmp_path):
+@pytest.mark.parametrize("case", ["names/warm", "states/sampled"])
+def test_offline_guard_prevents_implicit_download(monkeypatch, tmp_path, case):
     from boon import data
 
     monkeypatch.setattr(data, "BOON_DATA_DIR", tmp_path)
     with (
         pytest.raises(data.DataError, match="boon get"),
-        bench_parse.offline_catalogs("names/warm"),
+        bench_parse.offline_catalogs(case),
     ):
         pytest.fail("missing catalogs must fail before measurement")
     with (

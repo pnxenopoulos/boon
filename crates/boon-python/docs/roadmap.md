@@ -34,8 +34,6 @@ Add analysis functions that return calculated statistics:
   and objective damage for each player.
 - **Teamfight analysis** — Extend the existing `teamfights()` function with
   participant summaries and fight results.
-- **Win probability over time** — Add an interface for a model. Put its
-  `win_prob` values in `world_ticks`.
 
 ## Performance and batch queries
 

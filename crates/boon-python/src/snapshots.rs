@@ -105,6 +105,8 @@ fn is_primary_weapon(value: Option<&boon_parser::FieldValue>) -> bool {
 }
 
 impl AmmoKeys {
+    pub(super) const PATHS: [&str; 3] = ["m_hOwnerEntity", "m_eAbilitySlot", "m_flAmmoFrac"];
+
     pub(super) fn resolve(ctx: &boon_parser::Context) -> Self {
         Self(
             ctx.serializers()
@@ -113,9 +115,9 @@ impl AmmoKeys {
                     Some((
                         name.to_string(),
                         WeaponAmmoKeys {
-                            owner: serializer.resolve_field_key("m_hOwnerEntity")?,
-                            slot: serializer.resolve_field_key("m_eAbilitySlot")?,
-                            fraction: serializer.resolve_field_key("m_flAmmoFrac")?,
+                            owner: serializer.resolve_field_key(Self::PATHS[0])?,
+                            slot: serializer.resolve_field_key(Self::PATHS[1])?,
+                            fraction: serializer.resolve_field_key(Self::PATHS[2])?,
                         },
                     ))
                 })
@@ -190,7 +192,7 @@ pub(super) struct PtKeys {
     pub(super) dmg_taken_start: Option<u64>,
     pub(super) time_revealed: Option<u64>,
     pub(super) build_id: Option<u64>,
-    pub(super) pawn_handle: Option<u64>,
+    pawn_handles: [Option<u64>; 2],
     pub(super) health_max: Option<u64>,
     pub(super) alive: Option<u64>,
     pub(super) rebirth: Option<u64>,
@@ -216,7 +218,7 @@ pub(super) struct PtKeys {
 }
 
 pub(super) const HERO_ID_PATH: &str = "m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID";
-pub(super) const PAWN_HANDLE_PATH: &str = "m_hPawn";
+pub(super) const PAWN_HANDLE_PATHS: [&str; 2] = ["m_hHeroPawn", "m_hPawn"];
 pub(super) const POSITION_PAWN_PATHS: [&str; 7] = [
     HERO_ID_PATH,
     "CBodyComponent.m_skeletonInstance.m_vecOrigin.m_vecX",
@@ -228,12 +230,48 @@ pub(super) const POSITION_PAWN_PATHS: [&str; 7] = [
 ];
 
 impl PtKeys {
+    /// While spectating, m_hPawn follows the camera and m_hHeroPawn still
+    /// identifies the dead hero. Try each full handle (including its serial)
+    /// so older schemas and missing or stale hero references can fall back.
+    fn player_pawn<'a>(
+        &self,
+        entities: &'a boon_parser::EntityContainer,
+        controller: &boon_parser::Entity,
+    ) -> Option<(u32, &'a boon_parser::Entity, i64)> {
+        self.pawn_handles.into_iter().find_map(|key| {
+            let handle = controller.get_handle(key)?;
+            let pawn = entities.get_by_handle(handle)?;
+            if pawn.class_name.as_ref() != "CCitadelPlayerPawn" {
+                return None;
+            }
+            let hero_id = pawn.get_i64(self.hero_id);
+            (hero_id != 0).then_some((handle, pawn, hero_id))
+        })
+    }
+
     pub(super) fn resolve(ctx: &boon_parser::Context) -> Self {
+        Self::resolve_with_paths(ctx, |_| {}, |_| {})
+    }
+
+    /// Record the same paths that produced the keys, including schema-specific
+    /// fallbacks. This keeps the parallel query in sync with the full reader.
+    pub(super) fn resolve_with_paths(
+        ctx: &boon_parser::Context,
+        mut pawn_path: impl FnMut(&'static str),
+        mut controller_path: impl FnMut(&'static str),
+    ) -> Self {
         let pawn = ctx.serializers().get("CCitadelPlayerPawn");
         let ctrl = ctx.serializers().get("CCitadelPlayerController");
-        let p = |name: &str| pawn.and_then(|s| s.resolve_field_key(name));
-        let c = |name: &str| ctrl.and_then(|s| s.resolve_field_key(name));
-        let [hero_id, vec_x, vec_y, vec_z, cell_x, cell_y, cell_z] = POSITION_PAWN_PATHS.map(p);
+        let mut p = |name| {
+            pawn_path(name);
+            pawn.and_then(|s| s.resolve_field_key(name))
+        };
+        let mut c = |name| {
+            controller_path(name);
+            ctrl.and_then(|s| s.resolve_field_key(name))
+        };
+        let [hero_id, vec_x, vec_y, vec_z, cell_x, cell_y, cell_z] =
+            POSITION_PAWN_PATHS.map(&mut p);
         Self {
             steam_id: c("m_steamID"),
             hero_id,
@@ -265,7 +303,7 @@ impl PtKeys {
             dmg_taken_start: p("m_sPlayerDamageTaken.m_flStartTime"),
             time_revealed: p("m_timeRevealedOnMinimapByNPC"),
             build_id: p("m_unHeroBuildID"),
-            pawn_handle: c(PAWN_HANDLE_PATH),
+            pawn_handles: PAWN_HANDLE_PATHS.map(&mut c),
             health_max: c("m_PlayerDataGlobal.m_iHealthMax"),
             alive: c("m_PlayerDataGlobal.m_bAlive"),
             rebirth: c("m_PlayerDataGlobal.m_bHasRebirth"),
@@ -340,19 +378,9 @@ impl PlayerPositionCols {
             .iter()
             .filter(|(_, entity)| entity.class_name.as_ref() == "CCitadelPlayerController")
         {
-            let Some(pawn_handle) = controller.get_handle(keys.pawn_handle) else {
+            let Some((_, pawn, hero_id)) = keys.player_pawn(ctx.entities(), controller) else {
                 continue;
             };
-            let Some(pawn) = ctx.entities().get_by_handle(pawn_handle) else {
-                continue;
-            };
-            if pawn.class_name.as_ref() != "CCitadelPlayerPawn" {
-                continue;
-            }
-            let hero_id = pawn.get_i64(keys.hero_id);
-            if hero_id == 0 {
-                continue;
-            }
             let [x, y, _] = world_position(
                 pawn,
                 [keys.cell_x, keys.cell_y, keys.cell_z],
@@ -460,9 +488,8 @@ impl BarrierTimeline {
     }
 }
 
-/// Column vectors accumulated for `player_ticks`. One per output column; the
-/// order and names in [`into_columns`](PtCols::into_columns) must match the
-/// serial builder in `load()`.
+/// Column vectors accumulated for `player_ticks`. Keep the full pawn handle
+/// until the independent modifier scan has finished building the barrier timeline.
 #[derive(Default)]
 pub(super) struct PtCols {
     pub(super) steam_id: Vec<Option<u64>>,
@@ -482,7 +509,7 @@ pub(super) struct PtCols {
     pub(super) respawn_time: Vec<f32>,
     pub(super) health: Vec<i64>,
     pub(super) max_health: Vec<i64>,
-    pub(super) barrier: Vec<f32>,
+    pawn_handles: Vec<u32>,
     pub(super) lifestate: Vec<i64>,
     pub(super) souls: Vec<i64>,
     pub(super) spent_souls: Vec<i64>,
@@ -522,13 +549,11 @@ pub(super) struct PtCols {
 }
 
 impl PtCols {
-    /// Append one snapshot row per live player at `ctx.tick()` (mirrors the serial
-    /// collector in `load()`; must stay in sync with it).
+    /// Append one snapshot row per resolved hero, including dead heroes.
     pub(super) fn collect_tick(
         &mut self,
         ctx: &boon_parser::Context,
         k: &PtKeys,
-        barriers: &BarrierTimeline,
         ammo: &HashMap<u32, Option<f32>>,
     ) {
         for (_, ctrl) in ctx
@@ -536,17 +561,9 @@ impl PtCols {
             .iter()
             .filter(|(_, e)| e.class_name.as_ref() == "CCitadelPlayerController")
         {
-            let Some(pawn_handle) = ctrl.get_handle(k.pawn_handle) else {
+            let Some((pawn_handle, pawn, hid)) = k.player_pawn(ctx.entities(), ctrl) else {
                 continue;
             };
-            let pawn = match ctx.entities().get_by_handle(pawn_handle) {
-                Some(p) if p.class_name.as_ref() == "CCitadelPlayerPawn" => p,
-                _ => continue,
-            };
-            let hid = pawn.get_i64(k.hero_id);
-            if hid == 0 {
-                continue;
-            }
             self.steam_id.push(match ctrl.field_value(k.steam_id) {
                 Some(boon_parser::FieldValue::U64(id)) if *id != 0 => Some(*id),
                 _ => None,
@@ -579,8 +596,7 @@ impl PtCols {
             } else {
                 pawn.get_i64(k.max_health)
             });
-            self.barrier
-                .push(barriers.remaining(ctx.tick(), pawn_handle));
+            self.pawn_handles.push(pawn_handle);
             let level = ctrl.get_i64(k.level);
             self.lifestate.push(pawn.get_i64(k.lifestate));
             self.souls.push(pawn.get_i64(k.souls));
@@ -633,7 +649,13 @@ impl PtCols {
     }
 
     /// Build the `player_ticks` DataFrame. Column order/names must match `load()`.
-    pub(super) fn into_dataframe(mut self) -> PyResult<DataFrame> {
+    pub(super) fn into_dataframe(mut self, barriers: &BarrierTimeline) -> PyResult<DataFrame> {
+        let barrier = self
+            .pawn_handles
+            .into_iter()
+            .zip(&self.tick)
+            .map(|(handle, &tick)| barriers.remaining(tick, handle))
+            .collect();
         let upgrade_ids = self.upgrade_ids.builder.finish();
         df_from_columns(vec![
             numeric_column("tick", self.tick),
@@ -653,7 +675,7 @@ impl PtCols {
             numeric_column("respawn_time", self.respawn_time),
             numeric_column("health", self.health),
             numeric_column("max_health", self.max_health),
-            numeric_column("barrier", self.barrier),
+            numeric_column("barrier", barrier),
             numeric_column("lifestate", self.lifestate),
             numeric_column("souls", self.souls),
             numeric_column("spent_souls", self.spent_souls),
@@ -703,12 +725,18 @@ pub(super) struct WkKeys {
 }
 
 impl WkKeys {
+    pub(super) const PATHS: [&str; 2] = [
+        "m_pGameRules.m_bGamePaused",
+        "m_pGameRules.m_tNextMidBossSpawnTime",
+    ];
+
     pub(super) fn resolve(ctx: &boon_parser::Context) -> Self {
         let s = ctx.serializers().get("CCitadelGameRulesProxy");
+        let [is_paused, next_midboss] =
+            Self::PATHS.map(|path| s.and_then(|s| s.resolve_field_key(path)));
         Self {
-            is_paused: s.and_then(|s| s.resolve_field_key("m_pGameRules.m_bGamePaused")),
-            next_midboss: s
-                .and_then(|s| s.resolve_field_key("m_pGameRules.m_tNextMidBossSpawnTime")),
+            is_paused,
+            next_midboss,
         }
     }
 }
@@ -919,11 +947,18 @@ pub(super) struct SegSnap {
 }
 
 impl SegSnap {
-    pub(super) fn into_frames(self, wants: SnapWants) -> PyResult<SnapshotFrames> {
+    pub(super) fn into_frames(
+        self,
+        wants: SnapWants,
+        barriers: Option<&BarrierTimeline>,
+    ) -> PyResult<SnapshotFrames> {
         Ok((
             wants
                 .player_ticks
-                .then(|| self.pt.into_dataframe())
+                .then(|| {
+                    self.pt
+                        .into_dataframe(barriers.expect("player snapshots have a barrier timeline"))
+                })
                 .transpose()?,
             wants
                 .world_ticks
@@ -941,16 +976,10 @@ impl SegSnap {
         ctx: &boon_parser::Context,
         keys: &SnapKeys,
         wants: SnapWants,
-        barriers: Option<&BarrierTimeline>,
     ) {
         if wants.player_ticks {
             keys.ammo.collect(ctx, &mut self.ammo_by_owner);
-            self.pt.collect_tick(
-                ctx,
-                &keys.pt,
-                barriers.expect("player snapshots have a barrier timeline"),
-                &self.ammo_by_owner,
-            );
+            self.pt.collect_tick(ctx, &keys.pt, &self.ammo_by_owner);
         }
         if wants.world_ticks {
             self.wt.collect_tick(ctx, &keys.wk);
@@ -977,6 +1006,18 @@ pub(super) enum TickPredicate {
 }
 
 impl TickPredicate {
+    /// Only trade a decode worker for a concurrent barrier scan when the
+    /// requested rows cover at most one eighth of the match. The estimate
+    /// affects scheduling only, never which ticks are read.
+    pub(super) fn is_sparse(&self, total_ticks: i32) -> bool {
+        let budget = total_ticks.max(0) as usize / 8;
+        match self {
+            Self::All => false,
+            Self::Window { start, end } => (end.abs_diff(*start) as usize) < budget,
+            Self::Set { ticks, .. } => ticks.len() <= budget,
+        }
+    }
+
     #[inline]
     pub(super) fn matches(&self, t: i32) -> bool {
         match self {
@@ -986,5 +1027,59 @@ impl TickPredicate {
                 t >= *start && t <= *end && ticks.contains(&t)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PtKeys;
+    use boon_parser::{ENTITY_HANDLE_INDEX_MASK, Entity, EntityContainer, FieldValue};
+
+    #[test]
+    fn prefer_hero_pawn_and_fall_back_only_to_a_valid_player_pawn() {
+        let mut keys = PtKeys {
+            pawn_handles: [Some(1), Some(2)],
+            hero_id: Some(3),
+            ..Default::default()
+        };
+        let mut entities = EntityContainer::new();
+        for (index, class, hero) in [
+            (10, "CCitadelPlayerPawn", 79),
+            (11, "CCitadelPlayerPawn", 52),
+            (12, "CCitadelObserverPawn", 79),
+            (13, "CCitadelPlayerPawn", 0),
+        ] {
+            let fields = [(3, FieldValue::I64(hero))].into_iter().collect();
+            entities
+                .insert(Entity::from_fields(index, 0, 1, class, true, fields).unwrap())
+                .unwrap();
+        }
+        let resolve = |keys: &PtKeys, hero: Option<u32>, generic: u32| {
+            let mut controller = Entity::from_fields(
+                1,
+                0,
+                2,
+                "CCitadelPlayerController",
+                true,
+                Default::default(),
+            )
+            .unwrap();
+            if let Some(handle) = hero {
+                controller.fields.insert(1, FieldValue::U32(handle));
+            }
+            controller.fields.insert(2, FieldValue::U32(generic));
+            keys.player_pawn(&entities, &controller)
+                .map(|(handle, _, id)| (handle, id))
+        };
+
+        assert_eq!(resolve(&keys, Some(10), 11), Some((10, 79)));
+        assert_eq!(resolve(&keys, Some(10), 12), Some((10, 79)));
+        let stale = (ENTITY_HANDLE_INDEX_MASK + 1) | 10;
+        for hero in [None, Some(u32::MAX), Some(stale), Some(12), Some(13)] {
+            assert_eq!(resolve(&keys, hero, 11), Some((11, 52)));
+            assert_eq!(resolve(&keys, hero, 12), None);
+        }
+        keys.pawn_handles[0] = None;
+        assert_eq!(resolve(&keys, Some(10), 11), Some((11, 52)));
     }
 }

@@ -159,6 +159,18 @@ impl PlayerStateQuery {
     }
 }
 
+const MASK_PATHS: [&str; 3] = [
+    "m_pModifierProp.m_bvEnabledPredictedStateMask",
+    "m_pModifierProp.m_bvEnabledStateMask",
+    "m_pModifierProp.m_bvDisabledStateMask",
+];
+const CONTROLLER_PATHS: [&str; 4] = [
+    "m_steamID",
+    "m_PlayerDataGlobal.m_nHeroID",
+    "m_hHeroPawn",
+    "m_hPawn",
+];
+
 /// Cached wire keys for a fixed array. Its length comes from the demo schema.
 #[derive(Clone, Debug)]
 struct MaskKeys(Vec<u64>);
@@ -168,11 +180,9 @@ pub(crate) struct StateEvidenceKeys([MaskKeys; 3]);
 
 impl StateEvidenceKeys {
     pub(crate) fn resolve(serializer: &Serializer) -> Option<Self> {
-        Some(Self([
-            MaskKeys::resolve(serializer, "m_pModifierProp.m_bvEnabledPredictedStateMask")?,
-            MaskKeys::resolve(serializer, "m_pModifierProp.m_bvEnabledStateMask")?,
-            MaskKeys::resolve(serializer, "m_pModifierProp.m_bvDisabledStateMask")?,
-        ]))
+        let [predicted, enabled, disabled] =
+            MASK_PATHS.map(|path| MaskKeys::resolve(serializer, path));
+        Some(Self([predicted?, enabled?, disabled?]))
     }
 
     pub(crate) fn read(&self, pawn: &Entity) -> Option<Vec<u32>> {
@@ -243,22 +253,16 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(ctx: &Context, catalog: &'a StateCatalog) -> Self {
         let controller = ctx.serializers().get("CCitadelPlayerController");
-        let key = |path| controller.and_then(|s| s.resolve_field_key(path));
-        let pawn = ctx.serializers().get("CCitadelPlayerPawn");
+        let [steam, hero, hero_pawn, pawn] =
+            CONTROLLER_PATHS.map(|path| controller.and_then(|s| s.resolve_field_key(path)));
+        let serializer = ctx.serializers().get("CCitadelPlayerPawn");
         Self {
             catalog,
-            keys: [
-                "m_bvEnabledPredictedStateMask",
-                "m_bvEnabledStateMask",
-                "m_bvDisabledStateMask",
-            ]
-            .map(|name| {
-                pawn.and_then(|s| MaskKeys::resolve(s, &format!("m_pModifierProp.{name}")))
-            }),
-            steam: key("m_steamID"),
-            hero: key("m_PlayerDataGlobal.m_nHeroID"),
-            hero_pawn: key("m_hHeroPawn"),
-            pawn: key("m_hPawn"),
+            keys: MASK_PATHS.map(|path| serializer.and_then(|s| MaskKeys::resolve(s, path))),
+            steam,
+            hero,
+            hero_pawn,
+            pawn,
             words: Vec::new(),
             cache: HashMap::new(),
         }
@@ -303,10 +307,10 @@ impl<'a> Reader<'a> {
             }
             // A dead player's m_hPawn can reference a spectator pawn. Use the
             // recorded hero handle so seeking into a death needs no earlier state.
-            let pawn = controller
-                .get_handle(self.hero_pawn.or(self.pawn))
-                .and_then(|handle| ctx.entities().get_by_handle(handle))
-                .filter(|pawn| pawn.class_name.as_ref() == "CCitadelPlayerPawn");
+            let pawn = [self.hero_pawn, self.pawn].into_iter().find_map(|key| {
+                let pawn = ctx.entities().get_by_handle(controller.get_handle(key)?)?;
+                (pawn.class_name.as_ref() == "CCitadelPlayerPawn").then_some(pawn)
+            });
             visit(PlayerStateRow {
                 tick: ctx.tick(),
                 steam_id,
@@ -371,7 +375,12 @@ impl Parser {
         }
         let initial = self.parse_init()?;
         let mut reader = Reader::new(&initial, catalog);
-        let classes = HashSet::from(["CCitadelPlayerController", "CCitadelPlayerPawn"]);
+        let properties = [
+            ("CCitadelPlayerController", CONTROLLER_PATHS.as_slice()),
+            ("CCitadelPlayerPawn", MASK_PATHS.as_slice()),
+        ];
+        let classes = HashSet::from(properties.map(|(name, _)| name));
+        let replay = self.query(&properties)?;
         let mut seen = HashSet::new();
         let mut on_tick = |ctx: &Context| {
             if let Some(ticks) = &ticks
@@ -391,10 +400,10 @@ impl Parser {
                 let end = last
                     .checked_add(1)
                     .ok_or_else(|| StateError::Invalid("tick is too large".into()))?;
-                self.decode_segment(start, end, &classes, &mut on_tick)?;
+                replay.decode_segment(start, end, &classes, &mut on_tick)?;
             }
         } else {
-            self.run_to_end_filtered(&classes, on_tick)?;
+            replay.run_to_end(&classes, None, |ctx, _| on_tick(ctx))?;
         }
         if ticks
             .as_ref()

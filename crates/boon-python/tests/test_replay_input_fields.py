@@ -108,6 +108,12 @@ def test_selected_minimap_ticks_preserve_last_seen_history(
     assert (haze["map_x"], haze["map_y"]) == (113, 195)
 
 
+def test_minimap_stops_after_last_selected_tick(demo: Demo, enemy_icons: pl.DataFrame) -> None:
+    ticks = enemy_icons["tick"].unique().sort().head(3).to_list()
+    actual = demo.enemy_minimap_ticks(ticks=[ticks[-1], *ticks])
+    assert_frame_equal(actual, enemy_icons.filter(pl.col("tick").is_in(ticks)), check_exact=True)
+
+
 @pytest.mark.parametrize("query", [{"every": 0}, {"every": -1}, {"ticks": [1], "every": 1}])
 def test_minimap_rejects_invalid_sampling(demo: Demo, query: dict) -> None:
     with pytest.raises(ValueError):
