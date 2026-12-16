@@ -101,9 +101,9 @@ Return all dataset names. You can pass these names to `load()` or access them as
 The accepted strings are:
 
 ```text
-abilities, ability_upgrades, ability_ticks, active_modifiers, breakables, chat,
-damage, flex_slots, item_purchases, kills, mid_boss, neutrals, objectives,
-player_ticks, rift, sinners_sacrifice, stat_modifier_events, troopers, urn,
+abilities, ability_upgrades, ability_ticks, ability_usages, active_modifiers, breakables, chat,
+damage, flex_slots, item_purchases, kills, melee_attacks, mid_boss, neutrals, objectives,
+parries, player_ticks, rift, sinners_sacrifice, stat_modifier_events, troopers, urn,
 world_ticks, zipline_nodes, zipline_changes, street_brawl_ticks, street_brawl_rounds
 ```
 
@@ -454,6 +454,85 @@ damage_matrix = player_damage.pivot(
 
 **Raises:** `DemoMessageError` if the post-match message is missing or invalid.
 
+(player-metrics)=
+#### Player and lane statistics
+
+These methods return Polars DataFrames. Individual results include `steam_id`,
+`hero_id`, and `team_num`. Use `steam_id` to join players across hero changes.
+
+```python
+from boon import Demo
+
+demo = Demo("108575009.dem", preload=False)
+version = "6712"  # Match this to the replay's boon-data client version.
+economy = demo.economy_stats()
+position = demo.positioning_stats()
+combat = demo.combat_stats(data_version=version)
+bonuses = demo.pickup_stats(data_version=version)
+laners = demo.lane_stats(end_seconds=600)
+pairs = demo.lane_stats(end_seconds=600, by="lane")
+```
+
+Economy, positioning and combat use unpaused regulation ticks through game
+over. Tick bounds are inclusive. Empty windows and missing regulation time
+raise `ValueError`. Boon uses the HUD duration to exclude pregame ticks when
+available. See `regulation_ticks` for the fallback in older recordings.
+
+**`economy_stats(end_tick=None)`** reads the live scoreboard at the last active
+tick through the cutoff. It includes `tick`, `net_worth` (gold), `deaths`,
+`hero_damage`, and `objective_damage`.
+
+| Column | Calculation |
+| --- | --- |
+| `damage_per_minute`, `souls_per_minute` | Hero damage or net worth divided by elapsed regulation minutes |
+| `pct_team_damage`, `pct_team_souls` | Percent of the team's hero damage or net worth. Null for incomplete or zero team totals |
+| `damage_per_death` | Hero damage divided by at least one death |
+| `damage_per_net_worth` | Hero plus objective damage divided by net worth. Null at zero net worth |
+
+**`positioning_stats(start_tick=None, end_tick=None)`** measures movement
+between consecutive living samples. Death and respawn jumps are excluded.
+Position gaps leave the player's movement results null. Missing Patrons leave
+the map-relative columns null.
+
+| Column | Meaning |
+| --- | --- |
+| `ticks_alive`, `seconds_alive`, `pct_alive` | Time alive and uptime as a percentage of the window |
+| `distance`, `average_speed` | Horizontal path in Source units and units per second alive |
+| `pct_enemy_half` | Percent of alive ticks closer to the enemy Patron |
+| `avg_depth_pct` | Mean position projected onto the line from own Patron (0%) to enemy Patron (100%), clamped to that range |
+| `pct_own_zone`, `pct_middle_zone`, `pct_enemy_zone` | Percent of alive ticks below 42% depth, from 42% through 58%, and above 58% |
+| `avg_patron_distance_pct` | Mean horizontal distance from own Patron as a percentage of the distance between Patrons |
+
+**`combat_stats(start_tick=None, end_tick=None, radius_meters=30, data_version=None)`**
+reads the recorded `IN_COMBAT` state. The separate `in_combat()` helper uses
+damage timers. `ticks_in_combat`, `seconds_in_combat`, and `pct_in_combat` cover
+the selected window. `ticks_outnumbered` and `seconds_outnumbered` count time
+alive in combat with more living enemies than allies inside the 3D radius.
+The player counts as an ally. Missing evidence leaves the affected total null.
+
+**`lane_stats(end_seconds=600, by="player")`** uses the recorded assigned
+`lane` and the last `snapshot_time_s` at or before the match-clock cutoff.
+For example, a 10-minute cutoff can return a 9-minute sample. Boon keeps
+`net_worth`, `kills`, `deaths`, `assists`, `creep_kills`, `denies`,
+`player_damage`, and `player_healing`. With `by="lane"`, Boon sums each
+counter by lane and team, with parallel lists of `hero_ids` and
+`snapshot_times_s`. A missing sample or counter leaves that total null.
+Unassigned players appear only in individual results.
+
+**`pickup_stats(end_tick=None, data_version=None)`** reads the controller at
+the selected tick, defaulting to game over. It returns `tick`, `stat_type`,
+`amount`, and `count` for each identified permanent pickup stat. Health and
+spirit power use points. Ammo, weapon damage, fire rate, cooldown reduction,
+bullet resist, and spirit resist use percentage points. Move speed uses m/s.
+Boon infers counts separately for each pickup tier. A missing unit value or
+nonintegral ratio leaves the combined count null. Unknown and ambiguous
+sources are omitted.
+
+For combat and pickups, **pass the replay's matching `data_version`**.
+State bit numbers and pickup values can change between builds. If omitted,
+Boon warns and uses the newest installed catalog, or downloads the latest if
+none is installed. Both results include the selected `data_version`.
+
 (kill-participation)=
 #### `kill_participation()`
 
@@ -481,6 +560,57 @@ window (the denominator is the team's kills in the same window).
 | `assists` | `int` | Assists credited to the player (in the window) |
 | `team_kills` | `int` | Total kills by the player's team (in the window) |
 | `kill_participation` | `float` | `(kills + assists) / team_kills`, or null if the team had zero kills |
+
+(win-probability)=
+#### `win_probability()`
+
+```python
+import polars as pl
+
+scores = demo.win_probability()                    # Every 64 ticks
+selected = demo.win_probability(ticks=[1000, 60001])
+complete = scores.filter(pl.col("players_complete"))
+```
+
+Estimate each team's chance of winning a standard 6v6 match. Boon bundles
+[`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1)
+as `boon.win_prob.DEFAULT_MODEL`. It uses the newest verified local boon-data
+catalog for modifiers, urn events and permanent stat gains. If no catalog is
+installed, Boon downloads one on first use. Scoring works offline once the
+catalog is installed. Numeric stat IDs can change across game versions. For
+reproducible comparisons, use the same catalog and model release on each run.
+Check the selected version with `boon.data.resolve_version()`. No training
+libraries are required.
+
+For the earlier, catalog-free model, pass `model="model/glm-win/1.0"` to
+either the scorer or the plot. Street Brawl is unsupported.
+
+Use a positive `every` stride or request exact `ticks`. The output has one
+row per selected active tick in chronological order. Boon skips paused ticks,
+ticks without world state, and ticks at or after the game-over event.
+
+| Column | Description |
+| --- | --- |
+| `tick` | Recorded replay tick |
+| `elapsed_seconds` | Active recording time used by the model, excluding pauses |
+| `archmother_win_probability` | Probability that Archmother (team 3) wins, from 0 to 1 |
+| `hidden_king_win_probability` | Probability that Hidden King (team 2) wins, equal to one minus Archmother's probability |
+| `players_complete` | Both teams have six distinct observed heroes matching the draft |
+
+The GLM uses the fixed draft, team differences in net worth, living heroes,
+health and level, and the latest observed walker, barracks, shrine and patron
+states. The default release also compares standing Guardians, zipline control
+averaged across lanes, Mid Boss captures, heroes with Rejuvenators, active
+bridge buffs, urn returns and permanent stat gains. A capture has zero direct
+weight in this release. Rejuvenators contribute separately. The weights for
+net worth and living heroes change between minutes
+10 and 30 of active recording time. The score never uses the eventual winner.
+
+When a hero is missing, the model drops the player comparisons for that tick.
+The draft and observed objectives still contribute. A change in coverage can
+therefore cause a jump even when no objective changed hands. An incomplete
+draft contributes zero, and heroes unseen during training have zero draft weight.
+See {doc}`plot` for the timeline.
 
 (time-dead)=
 #### `time_dead()`
@@ -823,12 +953,16 @@ demo.player_ticks  # polars.DataFrame
 ```
 
 Recorded state for each player. Returns one row for each player at each tick.
-Rows where the pawn is not found or `hero_id == 0` are skipped.
+Boon uses `m_hHeroPawn` to keep dead heroes in the dataset while their players
+spectate. If that handle cannot resolve a player pawn with a nonzero hero ID,
+Boon tries `m_hPawn`. If neither handle resolves a hero, Boon skips the row.
 Boon loads this dataset on first access.
 
 Barrier values come from recorded packet changes. The first player snapshot
-query builds a cached barrier history. Direct seeks and full passes use this
-same history. Later queries reuse it. Barrier snapshots use no boon-data catalog.
+query reads changes through the last requested tick. Later queries reuse the
+history for earlier ticks and resume from the saved replay position for later
+ticks. Loading all player ticks completes the history and releases the saved
+position. Barrier snapshots use no boon-data catalog.
 
 **Player fields** (from the player pawn and controller):
 
@@ -1397,6 +1531,8 @@ exists for each ability that a player owns. These entities include movement
 abilities such as jump, dash, and slide. Use `slot` to remove these abilities
 from the result.
 
+For the tick and type of a melee swing, use `melee_attacks`.
+
 Not loaded by default. Access this property or call `load("ability_ticks")` explicitly.
 
 | Column | Type | Description |
@@ -1410,6 +1546,60 @@ Not loaded by default. Access this property or call `load("ability_ticks")` expl
 | `remaining_charges` | `int` | Charges  available |
 | `charge_recharge_start` | `float` | Game time the regenerating charge started |
 | `charge_recharge_end` | `float` | Game time the regenerating charge completes |
+
+---
+
+#### `melee_attacks`
+
+Boon emits one row when a player-owned `CCitadel_Ability_HoldMelee` records a
+new attack trigger. Swings include hits, misses, and parries. Load this frame
+on first access with `demo.melee_attacks` or call `demo.load("melee_attacks")`.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `tick` | `int` | Demo tick when the swing triggered |
+| `hero_id` | `int` | Attacker's hero ID |
+| `ability_id` | `int` | Melee ability subclass hash |
+| `melee_type` | `str` or null | `light`, `heavy`, `heavy_air`, or `slide`. Null for a missing or unrecognized attack type. |
+
+For the defender and the parry tick, see [Match parries to melee swings](examples.md#match-parries-to-melee-swings).
+
+---
+
+#### `parries`
+
+One row per attacker whose triggered melee swing the defender parried. The
+ordinary parry ability must apply the `Parried` modifier to the attacker on
+the swing tick or while the swing is still attacking. A single defender can
+parry several attackers. Unresolved or ambiguous swings are omitted.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `tick` | `int` | Tick the parry took effect |
+| `defender_hero_id` | `int` | Hero who parried |
+| `attacker_hero_id` | `int` | Hero whose melee was parried |
+| `attacker_ability_id` | `int` | Attacker's melee ability subclass hash, shared by their light and heavy swings |
+| `defender_ability_id` | `int` | Ability subclass hash that applied the parry |
+
+#### `ability_usages`
+
+One row per observed non-melee cast completion or successful Counterspell
+activation. A cast requires a new completion timestamp on a player-owned
+ability or item. Coverage depends on which casts the replay records in that
+field. Counterspell requires its cooldown to start and a timed effect from
+the item to be applied to its owner on the same tick.
+
+If Dynamo uses Quantum Entanglement to escape Lash's Death Slam, the two
+recorded casts can appear here. Identifying the evade requires additional
+evidence about the target and the outcome.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `usage_id` | `int` | Zero-based row ID within this replay |
+| `tick` | `int` | Tick of the observed completion or proc |
+| `hero_id` | `int` | Hero who used the ability or item |
+| `ability_id` | `int` | Ability or item subclass hash |
+| `usage_kind` | `str` | `cast` or `proc` |
 
 ---
 
@@ -1677,6 +1867,11 @@ Each function also has a `Demo` method with the same parameters and result colum
 
 | Function | Demo method |
 | --- | --- |
+| `stats.economy_stats()` | {ref}`demo.economy_stats() <player-metrics>` |
+| `stats.positioning_stats()` | {ref}`demo.positioning_stats() <player-metrics>` |
+| `stats.combat_stats()` | {ref}`demo.combat_stats() <player-metrics>` |
+| `stats.lane_stats()` | {ref}`demo.lane_stats() <player-metrics>` |
+| `stats.pickup_stats()` | {ref}`demo.pickup_stats() <player-metrics>` |
 | `stats.kill_participation()` | {ref}`demo.kill_participation() <kill-participation>` |
 | `stats.time_dead()` | {ref}`demo.time_dead() <time-dead>` |
 | `stats.in_combat()` | {ref}`demo.in_combat() <in-combat>` |

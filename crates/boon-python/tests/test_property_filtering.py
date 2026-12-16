@@ -4,7 +4,7 @@ import pytest
 from boon import Demo
 from polars.testing import assert_frame_equal
 
-DATASETS = ("kills", "damage", "abilities", "ability_ticks")
+DATASETS = ("kills", "damage", "abilities", "ability_ticks", "melee_attacks", "parries", "ability_usages")
 
 
 @pytest.fixture(scope="module")

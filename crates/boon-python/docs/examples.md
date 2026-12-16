@@ -593,6 +593,35 @@ top = (
 print(top)
 ```
 
+## Match parries to melee swings
+
+Use `demo.parries` to see who parried whom. Light and heavy swings share the
+attacker's melee ability ID. To recover the swing type, look up the latest
+trigger for that attacker and ability up to the confirmed parry tick.
+
+```python
+import polars as pl
+from boon import Demo
+
+demo = Demo("132774300.dem", preload=False)
+demo.load("parries", "melee_attacks")
+swings = demo.melee_attacks.select(
+    swing_tick="tick", attacker_hero_id="hero_id",
+    attacker_ability_id="ability_id", melee_type="melee_type",
+)
+matched = demo.parries.sort("tick").join_asof(
+    swings.sort("swing_tick"), left_on="tick", right_on="swing_tick",
+    by=["attacker_hero_id", "attacker_ability_id"], strategy="backward",
+    check_sortedness=False,  # Both inputs are sorted by tick above.
+)
+print(matched.filter(pl.col("tick") == 81057))
+```
+
+At tick 81,057, Warden (25) parries Seven's (2) light melee on its trigger
+tick. Three other parries in this replay take effect one, three, and five ticks
+after the trigger. To inspect successful Counterspell activations, use
+`demo.ability_usages.filter(pl.col("ability_id") == 1414025773)`.
+
 <a id="street-brawl-scores"></a>
 
 ## Read Boon Street Brawl round scores

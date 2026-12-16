@@ -63,10 +63,15 @@ demo = Demo("match.dem", preload=False)
 print(demo.match_id, demo.map_name, demo.total_clock_time)
 print(hero_names(version="6712"))
 
-players = demo.snapshots("players", ticks=[10000, 20000])
+players = demo.snapshots("player_ticks", ticks=[10000, 20000])
 print(players.select("tick", "steam_id", "hero_id", "health"))
+print(demo.win_probability(every=64).head())  # Standard 6v6 matches
 print(Demo.available_datasets())
 ```
+
+Scoring and plotting default to [`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1).
+Boon uses installed game-data catalogs or downloads them on first use.
+Pass `model="model/glm-win/1.0"` for the earlier catalog-free GLM.
 
 Player snapshots include current `upgrade_ids` and an optional recorded
 `boon_count`. Objectives include `entity_serial` to distinguish reuse of an
@@ -104,6 +109,8 @@ fig, ax = plot.summary(demo, version="6795", builds=True)
 fig.savefig("summary.png")
 fig, ax = plot.timeline(demo, "net_worth")
 fig.savefig("souls.png")
+fig, ax = plot.win_probability(demo)
+fig.savefig("win-probability.png")
 fig, ax = plot.positions(demo, tick=10000, version="6795", ziplines=True)
 fig.savefig("positions.png")
 ```
@@ -116,9 +123,10 @@ in that release. See the [plotting guide](https://boon.readthedocs.io/en/latest/
 ## Boon Python features
 
 - Parse Deadlock `.dem` files at native speed with Rust
-- 24 built-in datasets covering players, combat, economy, objectives, and map state
+- 27 built-in datasets covering players, combat, economy, objectives, and map state
 - Access to match metadata, player info, entity state, game events, and post-match summaries
 - Dataset results use [Polars](https://pola.rs) DataFrames
+- [Player and lane statistics](https://boon.readthedocs.io/en/latest/api.html#player-metrics) cover economy, positioning, combat, lane totals and permanent pickups
 - Bundled `boon` command-line tool for quick demo inspection
 
 Use `calculate_hero_stats()`, `calculate_ability_stats()`, `player_states()`, and `imbues()` with a matching boon-data client version.

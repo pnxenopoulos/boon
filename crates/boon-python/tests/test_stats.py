@@ -46,6 +46,97 @@ KP_COLUMNS = [
 ]
 
 
+def test_economy_rates_and_team_shares(demo: Demo) -> None:
+    economy = demo.economy_stats()
+    assert economy.height == demo.players.height
+    for team in economy.partition_by("team_num"):
+        assert team["pct_team_damage"].sum() == pytest.approx(100)
+        assert team["pct_team_souls"].sum() == pytest.approx(100)
+    minutes = demo.regulation_ticks / demo.tick_rate / 60
+    for row in economy.iter_rows(named=True):
+        assert row["damage_per_minute"] == pytest.approx(row["hero_damage"] / minutes)
+        assert row["souls_per_minute"] == pytest.approx(row["net_worth"] / minutes)
+        assert row["damage_per_net_worth"] == pytest.approx(
+            (row["hero_damage"] + row["objective_damage"]) / row["net_worth"]
+        )
+    early = stats.economy_stats(demo, end_tick=1000)
+    assert early["tick"].unique().to_list() == [1000]
+    assert early["damage_per_death"].to_list() == early["hero_damage"].to_list()
+    assert early["pct_team_damage"].null_count() == early.height
+
+
+def test_positioning_uses_active_ticks_and_alive_time(demo: Demo) -> None:
+    frame = demo.positioning_stats()
+    dead = demo.time_dead()
+    assert frame["hero_id"].equals(dead["hero_id"])
+    assert frame["pct_alive"].to_list() == pytest.approx(
+        (100 - dead["pct_regulation_dead"]).to_list()
+    )
+    for row in frame.iter_rows(named=True):
+        assert row["pct_own_zone"] + row["pct_middle_zone"] + row[
+            "pct_enemy_zone"
+        ] == pytest.approx(100)
+        assert (
+            row["pct_enemy_zone"] <= row["pct_enemy_half"] <= 100 - row["pct_own_zone"]
+        )
+        assert 0 <= row["avg_depth_pct"] <= 100
+        assert row["average_speed"] == pytest.approx(
+            row["distance"] / row["seconds_alive"]
+        )
+    single = stats.positioning_stats(demo, start_tick=1000, end_tick=1000)
+    assert single["distance"].to_list() == [0.0] * frame.height
+    assert single["ticks_alive"].to_list() == [1] * frame.height
+    pause = demo.world_ticks.filter(pl.col("is_paused"))["tick"][0]
+    with pytest.raises(ValueError, match="no active"):
+        demo.positioning_stats(start_tick=pause, end_tick=pause)
+
+
+def test_lane_cutoff_and_team_groups(demo: Demo) -> None:
+    rows = demo.lane_stats()
+    assert rows.equals(stats.lane_stats(demo, end_seconds=540))
+    assert rows["snapshot_time_s"].unique().to_list() == [540]
+    assert demo.lane_stats(end_seconds=539)["snapshot_time_s"].max() < 540
+    pairs = demo.lane_stats(by="lane")
+    assert pairs.height == 6
+    for pair in pairs.iter_rows(named=True):
+        team = rows.filter(
+            (pl.col("lane") == pair["lane"]) & (pl.col("team_num") == pair["team_num"])
+        )
+        assert pair["hero_ids"] == team["hero_id"].to_list()
+        assert pair["snapshot_times_s"] == [540, 540]
+        for name in (
+            "player_damage",
+            "player_healing",
+            "net_worth",
+            "denies",
+            "creep_kills",
+        ):
+            assert pair[name] == team[name].sum()
+    missing = demo.lane_stats(end_seconds=1, by="lane")
+    assert missing.height == 6
+    assert missing["net_worth"].null_count() == 6
+
+
+@pytest.mark.parametrize("radius", [0, -1, float("inf"), float("nan")])
+def test_combat_rejects_invalid_radius(radius: float) -> None:
+    with pytest.raises(ValueError, match="radius_meters"):
+        stats.combat_stats(cast(Demo, None), radius_meters=radius)
+
+
+def test_invalid_player_stat_windows() -> None:
+    demo = cast(Demo, None)
+    with pytest.raises(ValueError, match="end_tick"):
+        stats.positioning_stats(demo, start_tick=10, end_tick=9)
+    with pytest.raises(ValueError, match="nonnegative"):
+        stats.economy_stats(demo, end_tick=-1)
+    with pytest.raises(ValueError, match="end_seconds"):
+        stats.lane_stats(demo, end_seconds=float("nan"))
+    with pytest.raises(ValueError, match="by"):
+        stats.lane_stats(demo, by="team")
+    with pytest.raises(ValueError, match="nonnegative"):
+        stats.pickup_stats(demo, end_tick=-1)
+
+
 class TestKillParticipation:
     def test_columns_and_shape(self, demo: Demo) -> None:
         kp = stats.kill_participation(demo)

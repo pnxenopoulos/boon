@@ -5,11 +5,26 @@ use boon_proto::proto::CModifierTableEntry;
 
 use crate::hero_stats::StatCatalog;
 use crate::{
-    Context, ModifierChange, modifier_state::ModifierApplication, player_states::StateEvidenceKeys,
+    Context, EntityChangeKind, EntityId, ModifierChange, modifier_state::ModifierApplication,
+    player_states::StateEvidenceKeys,
 };
 
 type ModifierId = (u32, Option<u32>);
 type StateMask = Vec<(usize, u32)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Candidate {
+    parent: u32,
+    id: ModifierId,
+    source: Option<EntityId>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ParentEvidence {
+    serials: Vec<u32>,
+    words: Vec<u32>,
+    known: bool,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct StateDefinition {
@@ -23,10 +38,13 @@ pub(super) struct ModifierLifetimes {
     keys: Option<StateEvidenceKeys>,
     masks: HashMap<ModifierId, (StateMask, bool)>,
     definitions: HashMap<u32, Vec<StateDefinition>>,
-    candidates: HashMap<u32, (u32, ModifierId)>,
+    candidates: HashMap<u32, Candidate>,
+    sources: HashMap<EntityId, Vec<u32>>,
+    parents: HashMap<u32, ParentEvidence>,
+    pending: Vec<u32>,
+    scratch: Vec<u32>,
     observed: HashMap<u32, ModifierApplication>,
     observed_abilities: HashMap<u32, (ModifierApplication, u32)>,
-    evidence: HashMap<u32, Option<Vec<u32>>>,
 }
 
 impl ModifierLifetimes {
@@ -53,7 +71,31 @@ impl ModifierLifetimes {
         self.candidates.clear();
         self.observed.clear();
         self.observed_abilities.clear();
-        self.evidence.clear();
+        self.sources.clear();
+        self.parents.clear();
+        self.pending.clear();
+    }
+
+    fn untrack(&mut self, serial: u32) {
+        let Some(candidate) = self.candidates.remove(&serial) else {
+            return;
+        };
+        self.observed.remove(&serial);
+        self.observed_abilities.remove(&serial);
+        if let Some(source) = candidate.source
+            && let Some(serials) = self.sources.get_mut(&source)
+        {
+            serials.retain(|&s| s != serial);
+            if serials.is_empty() {
+                self.sources.remove(&source);
+            }
+        }
+        if let Some(parent) = self.parents.get_mut(&candidate.parent) {
+            parent.serials.retain(|&s| s != serial);
+            if parent.serials.is_empty() {
+                self.parents.remove(&candidate.parent);
+            }
+        }
     }
 
     fn track(&mut self, entry: &CModifierTableEntry) {
@@ -80,12 +122,29 @@ impl ModifierLifetimes {
             }
             (source.mask.clone(), source.intrinsic)
         });
-        if mask.0.is_empty() && !mask.1 {
-            self.candidates.remove(&serial);
-            self.observed.remove(&serial);
-            self.observed_abilities.remove(&serial);
-        } else {
-            self.candidates.insert(serial, (parent, id));
+        let has_mask = !mask.0.is_empty();
+        let source = entry.ability.filter(|_| mask.1).map(|handle| {
+            EntityId::new(
+                (handle & crate::ENTITY_HANDLE_INDEX_MASK) as i32,
+                handle >> 14,
+            )
+        });
+        if !has_mask && source.is_none() {
+            self.untrack(serial);
+            return;
+        }
+        self.pending.push(serial);
+        let candidate = Candidate { parent, id, source };
+        if self.candidates.get(&serial) == Some(&candidate) {
+            return;
+        }
+        self.untrack(serial);
+        self.candidates.insert(serial, candidate);
+        if has_mask {
+            self.parents.entry(parent).or_default().serials.push(serial);
+        }
+        if let Some(source) = source {
+            self.sources.entry(source).or_default().push(serial);
         }
     }
 
@@ -95,6 +154,9 @@ impl ModifierLifetimes {
         state: &HashMap<u32, CModifierTableEntry>,
         changes: &[ModifierChange],
     ) -> Vec<u32> {
+        if self.definitions.is_empty() {
+            return Vec::new();
+        }
         if self.keys.is_none() {
             self.keys = ctx
                 .serializers()
@@ -106,18 +168,43 @@ impl ModifierLifetimes {
             if let Some(entry) = state.get(&change.serial) {
                 self.track(entry);
             } else {
-                self.candidates.remove(&change.serial);
-                self.observed.remove(&change.serial);
-                self.observed_abilities.remove(&change.serial);
+                self.untrack(change.serial);
             }
         }
-        self.evidence.clear();
-        self.candidates.retain(|&serial, &mut (parent, id)| {
-            let Some(entry) = state.get(&serial) else {
-                self.observed.remove(&serial);
-                self.observed_abilities.remove(&serial);
-                return false;
+        // A dormant source still exists. Only creation or deletion can change
+        // its identity. Always use the full handle, including the serial.
+        for change in ctx.entities().entity_changes() {
+            if matches!(
+                change.kind,
+                EntityChangeKind::Created | EntityChangeKind::Deleted
+            ) && let Some(serials) = self.sources.get(&change.id())
+            {
+                self.pending.extend_from_slice(serials);
+            }
+        }
+        // Read each watched pawn once. Stack and payload changes are already
+        // queued above, so unchanged masks need no per-modifier work.
+        for (&handle, parent) in &mut self.parents {
+            let evidence = ctx
+                .entities()
+                .get_by_handle(handle)
+                .filter(|pawn| pawn.class_name.as_ref() == "CCitadelPlayerPawn")
+                .and_then(|pawn| self.keys.as_ref()?.read_into(pawn, &mut self.scratch));
+            if evidence.is_none() {
+                parent.known = false;
+            } else if !parent.known || self.scratch != parent.words {
+                std::mem::swap(&mut parent.words, &mut self.scratch);
+                parent.known = true;
+                self.pending.extend_from_slice(&parent.serials);
+            }
+        }
+        self.pending.sort_unstable();
+        self.pending.dedup();
+        for serial in self.pending.drain(..) {
+            let Some(&Candidate { parent, id, .. }) = self.candidates.get(&serial) else {
+                continue;
             };
+            let entry = &state[&serial];
             let application = ModifierApplication::from(entry);
             let (mask, intrinsic) = &self.masks[&id];
             if *intrinsic
@@ -129,28 +216,23 @@ impl ModifierLifetimes {
                     ctx.entities(),
                 )
             {
-                self.observed.remove(&serial);
                 expired.push(serial);
-                return false;
+                continue;
             }
-            let evidence = self.evidence.entry(parent).or_insert_with(|| {
-                let pawn = ctx.entities().get_by_handle(parent)?;
-                (pawn.class_name.as_ref() == "CCitadelPlayerPawn")
-                    .then(|| self.keys.as_ref()?.read(pawn))
-                    .flatten()
-            });
-            let Some(words) = evidence else { return true };
+            let Some(evidence) = self.parents.get(&parent).filter(|p| p.known) else {
+                continue;
+            };
+            let words = &evidence.words;
             let present = mask.iter().try_fold(false, |present, &(index, bits)| {
                 Some(present || words.get(index)? & bits != 0)
             });
             if !mask.is_empty() && observe(&mut self.observed, serial, application, present) {
                 expired.push(serial);
-                false
-            } else {
-                true
             }
-        });
-        expired.sort_unstable();
+        }
+        for &serial in &expired {
+            self.untrack(serial);
+        }
         expired
     }
 }
@@ -233,6 +315,39 @@ mod tests {
 
     fn observed_source() -> HashMap<u32, (ModifierApplication, u32)> {
         HashMap::from([(1, (application(10.0), SOURCE_HANDLE))])
+    }
+
+    #[test]
+    fn retargeting_and_removal_release_reverse_indexes() {
+        let mut reader = ModifierLifetimes::default();
+        reader.definitions.insert(
+            100,
+            vec![StateDefinition {
+                ability: None,
+                mask: vec![(0, 1)],
+                intrinsic: true,
+            }],
+        );
+        let mut entry = CModifierTableEntry {
+            serial_number: Some(7),
+            modifier_subclass: Some(100),
+            parent: Some(41),
+            ability: Some(SOURCE_HANDLE),
+            ..Default::default()
+        };
+        reader.track(&entry);
+        reader.track(&entry);
+        assert_eq!(reader.parents[&41].serials, [7]);
+        let old_source = reader.candidates[&7].source.unwrap();
+        assert_eq!(reader.sources[&old_source], [7]);
+        entry.parent = Some(45);
+        entry.ability = Some(SOURCE_HANDLE + (1 << 14));
+        reader.track(&entry);
+        assert!(!reader.sources.contains_key(&old_source));
+        assert!(!reader.parents.contains_key(&41));
+        assert_eq!(reader.parents[&45].serials, [7]);
+        reader.untrack(7);
+        assert!(reader.parents.is_empty() && reader.sources.is_empty());
     }
 
     #[test]

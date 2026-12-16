@@ -7,6 +7,12 @@
 .skills/
 .DS_Store
 
+# Local Python benchmark reports
+/crates/boon-python/benchmarks/RESULTS.md
+/crates/boon-python/benchmarks/*_RESULTS.md
+/crates/boon-python/benchmarks/*.json
+/crates/boon-python/benchmarks/*.jsonl
+
 # Docs
 crates/boon-python/docs/_build/
 

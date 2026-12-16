@@ -1,8 +1,51 @@
 # Changelog
 
-## Unreleased
+In [pull request titles](https://github.com/pnxenopoulos/boon/blob/main/CONTRIBUTING.md#pull-request-titles),
+`feat` introduces a feature, `fix` corrects a bug, and `docs` updates documentation.
+An exclamation mark in a title such as `feat(python)!: rename a column` signals
+a breaking change.
 
-- Use pbdems2 0.4.3 for player state mask lookups and filtered replay. Position,
+## 0.21.0
+
+- Add economy, positioning, combat, lane and permanent pickup statistics to
+  `Demo`, `boon.stats`, and the `boon stats` command. See {ref}`player-metrics`.
+- Update `boon-proto` to `0.6.11337474+6913` for Deadlock build 6913.
+  Upstream removed `CsvcMsgCreateStringTable.uncompressed_size` and
+  `CsoGameAccountClient.priority_tokens_earned` from the generated Rust API.
+- Build barrier history only through the last requested player tick. Later
+  queries resume the scan, and direct seeks can run alongside it.
+- Reuse loaded player, world and trooper frames for snapshots. Short player
+  and world queries start at nearby keyframes and stop at the last requested tick.
+- Schedule timed modifier removals and check state masks and source deletions
+  only for affected applications. Reuse pause and match metadata from compatible
+  replay passes and collect world ticks alongside serial datasets.
+- Add `Demo.win_probability()` and `boon.plot.win_probability()` for standard
+  6v6 replays. Both default to [`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1)
+  and flag incomplete player observations. The new features use boon-data
+  catalogs. The previous `model/glm-win/1.0` remains available by name.
+- Keep dead heroes in player snapshots, position queries, and win probability
+  inputs while their players spectate. Boon prefers `m_hHeroPawn` and falls
+  back to `m_hPawn` when the hero handle is missing or invalid. Player state
+  queries now use the same fallback.
+- Add `Demo.melee_attacks` for recorded melee swings, including hits, misses,
+  and parried attacks. Report the melee type when available.
+- Add `Demo.parries` to identify the attacker and defender for confirmed parries.
+- Add `Demo.ability_usages` for recorded non-melee cast completions and
+  successful Counterspell activations.
+- Expose `melee_attacks::MeleeTracker` and `ability_usages::UsageTracker`
+  for Rust callers processing replay ticks.
+- Decode fewer replay fields for player states, enemy minimap history, and
+  player and world snapshots. Sparse parallel player snapshots can build the
+  barrier timeline during decoding. Exact minimap queries stop after the last
+  requested tick while retaining earlier sightings.
+- Expose `EnemyMinimap::PROPERTIES` and `UpgradeReader::PATH` for Rust callers
+  building filtered replay queries.
+- Update `serde_json` to 1.0.157 and PyO3 to 0.29.3 to address RustSec advisories.
+  Building the Python bindings from source now requires Rust 1.94 for Polars 0.55.
+
+## 0.20.0
+
+- Use pbdems2 0.4.4 for player state mask lookups and filtered replay. Position,
   combat, ability, and zipline queries now decode only their selected fields
   and can skip unrelated entity updates when the recording supplies their lengths.
 - Update `boon-proto` to `0.5.11308769+6897` for Deadlock build 6897.

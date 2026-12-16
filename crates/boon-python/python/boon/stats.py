@@ -10,15 +10,315 @@ Results use ``hero_id`` as a key. Join them to ``players``, ``kills``,
 
 from __future__ import annotations
 
+import math
 import warnings
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
+
+from boon import data
+from boon._selection import select_ticks
 
 if TYPE_CHECKING:
     from boon import Demo
 
-__all__ = ["in_combat", "kill_participation", "teamfights", "time_dead"]
+__all__ = [
+    "combat_stats",
+    "economy_stats",
+    "in_combat",
+    "kill_participation",
+    "lane_stats",
+    "pickup_stats",
+    "positioning_stats",
+    "teamfights",
+    "time_dead",
+]
+
+
+def _roster(demo: Demo) -> pl.DataFrame:
+    return demo.players.select("steam_id", "hero_id", "team_num").sort(
+        "team_num", "hero_id"
+    )
+
+
+def _catalog_version(requested: str | None) -> str:
+    version = data.resolve_version(requested)
+    if requested is None:
+        warnings.warn(
+            f"Using boon-data {version}. Combat flags and pickup values can change "
+            "between builds. Pass data_version matching the replay for accurate results.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return version
+
+
+def _active_ticks(
+    demo: Demo, start_tick: int | None, end_tick: int | None, *datasets: str
+) -> pl.Series:
+    """Use the HUD duration to trim pregame ticks, including paused lobbies."""
+    select_ticks([t for t in (start_tick, end_tick) if t is not None], allow_empty=True)
+    if start_tick is not None and end_tick is not None and end_tick < start_tick:
+        raise ValueError("end_tick must be at or after start_tick")
+    demo.load("world_ticks", *datasets)
+    end = demo.game_over_tick
+    duration = demo.regulation_ticks
+    if end is None or not duration or demo.tick_rate <= 0:
+        raise ValueError("regulation time is undefined for this demo")
+    clock = (
+        demo.world_ticks.select("tick", "is_paused")
+        .filter((pl.col("tick") <= end) & ~pl.col("is_paused"))
+        .sort("tick")
+        .tail(duration)
+    )
+    ticks = clock.filter(
+        pl.col("tick").is_between(
+            start_tick or 0, end if end_tick is None else end_tick
+        )
+    )["tick"]
+    if ticks.is_empty():
+        raise ValueError("the window contains no active regulation ticks")
+    return ticks
+
+
+def economy_stats(demo: Demo, *, end_tick: int | None = None) -> pl.DataFrame:
+    """Return cumulative player economy and damage rates through a demo tick.
+
+    Args:
+        demo: Replay to analyze.
+        end_tick: Inclusive cutoff, defaulting to game over.
+
+    Returns:
+        One row per player with live counters, per-minute rates, team shares
+        in percent, hero damage per death and total damage per soul.
+    """
+    ticks = _active_ticks(demo, None, end_tick)
+    tick = int(ticks[-1])
+    frame = demo.snapshots(ticks=tick)
+    assert isinstance(frame, pl.DataFrame)
+    live = frame.select(
+        "steam_id",
+        "hero_damage",
+        "objective_damage",
+        "deaths",
+        net_worth="gold_net_worth",
+    )
+    minutes = len(ticks) / demo.tick_rate / 60
+
+    def share(name: str) -> pl.Expr:
+        value = pl.col(name)
+        team = value.sum().over("team_num")
+        complete = value.is_not_null().all().over("team_num")
+        return pl.when(complete & (team > 0)).then(100.0 * value / team)
+
+    hero = pl.col("hero_damage")
+    worth = pl.col("net_worth")
+    return (
+        _roster(demo)
+        .join(live, on="steam_id", how="left", validate="1:1")
+        .with_columns(
+            tick=pl.lit(tick, dtype=pl.Int32),
+            damage_per_minute=hero / minutes,
+            souls_per_minute=worth / minutes,
+            pct_team_damage=share("hero_damage"),
+            pct_team_souls=share("net_worth"),
+            damage_per_death=hero / pl.col("deaths").clip(lower_bound=1),
+            damage_per_net_worth=pl.when(worth > 0).then(
+                (hero + pl.col("objective_damage")) / worth
+            ),
+        )
+        .sort("team_num", "hero_id")
+    )
+
+
+def positioning_stats(
+    demo: Demo, *, start_tick: int | None = None, end_tick: int | None = None
+) -> pl.DataFrame:
+    """Measure uptime, movement and map position during active regulation play.
+
+    Args:
+        demo: Replay to analyze.
+        start_tick: Inclusive lower bound, defaulting to regulation start.
+        end_tick: Inclusive upper bound, defaulting to game over.
+
+    Returns:
+        Per-player alive time, horizontal path length in Source units, average
+        speed while alive, and percentages for depth, Patron distance, enemy
+        half and the three map zones. Death and respawn jumps are excluded.
+    """
+    ticks = _active_ticks(demo, start_tick, end_tick, "player_ticks", "objectives")
+    patrons = {
+        team: (x, y)
+        for team, x, y in (
+            demo.objectives.filter(pl.col("objective_type") == "patron")
+            .select("team_num", "x", "y")
+            .drop_nulls()
+            .unique(subset="team_num", keep="first")
+            .iter_rows()
+        )
+    }
+    players = _roster(demo)
+    result = demo._spatial_stats(ticks.to_list(), players.rows(), patrons=patrons)
+    alive = pl.col("ticks_alive") / demo.tick_rate
+    return players.hstack(result).with_columns(
+        seconds_alive=alive,
+        pct_alive=100.0 * pl.col("ticks_alive") / len(ticks),
+        average_speed=pl.when(alive > 0).then(pl.col("distance") / alive),
+    )
+
+
+def combat_stats(
+    demo: Demo,
+    *,
+    start_tick: int | None = None,
+    end_tick: int | None = None,
+    radius_meters: float = 30.0,
+    data_version: str | None = None,
+) -> pl.DataFrame:
+    """Measure recorded IN_COMBAT time and time spent fighting outnumbered.
+
+    Args:
+        demo: Replay to analyze.
+        start_tick: Inclusive lower bound, defaulting to regulation start.
+        end_tick: Inclusive upper bound, defaulting to game over.
+        radius_meters: Three-dimensional proximity radius. The player counts
+            toward the number of living allies.
+        data_version: Matching boon-data version. Defaults to the newest
+            installed version or the latest release if none are installed.
+
+    Returns:
+        One row per player with combat ticks, seconds and percentage of the
+        window, plus outnumbered ticks and seconds. Unknown coverage is null.
+    """
+    if (
+        isinstance(radius_meters, bool)
+        or not math.isfinite(radius_meters)
+        or radius_meters <= 0
+    ):
+        raise ValueError("radius_meters must be positive and finite")
+    ticks = _active_ticks(demo, start_tick, end_tick, "player_ticks")
+    version = _catalog_version(data_version)
+    players = _roster(demo)
+    result = demo._spatial_stats(
+        ticks.to_list(),
+        players.rows(),
+        directory=data.update(version),
+        radius_meters=radius_meters,
+    )
+    return players.hstack(result).with_columns(
+        seconds_in_combat=pl.col("ticks_in_combat") / demo.tick_rate,
+        pct_in_combat=100.0 * pl.col("ticks_in_combat") / len(ticks),
+        seconds_outnumbered=pl.col("ticks_outnumbered") / demo.tick_rate,
+        data_version=pl.lit(version),
+    )
+
+
+_LANE_STATS = (
+    "net_worth",
+    "kills",
+    "deaths",
+    "assists",
+    "creep_kills",
+    "denies",
+    "player_damage",
+    "player_healing",
+)
+
+
+def lane_stats(
+    demo: Demo,
+    *,
+    end_seconds: float = 600,
+    by: Literal["player", "lane"] = "player",
+) -> pl.DataFrame:
+    """Read lane-phase statistics from the latest recorded sample at the cutoff.
+
+    Args:
+        demo: Replay to analyze.
+        end_seconds: Inclusive match-clock cutoff in seconds.
+        by: Return individual players or totals grouped by team and assigned lane.
+
+    Returns:
+        Recorded lane counters and sample times. Missing inputs leave totals
+        null. Players without an assigned lane appear only in player results.
+    """
+    if (
+        isinstance(end_seconds, bool)
+        or not math.isfinite(end_seconds)
+        or end_seconds < 0
+    ):
+        raise ValueError("end_seconds must be nonnegative and finite")
+    if by not in ("player", "lane"):
+        raise ValueError("by must be 'player' or 'lane'")
+    snapshots = demo.summary()["snapshots"]
+    # Assignment is fixed metadata. It is available even before the first sample.
+    lanes = snapshots.select("steam_id", "lane").unique("steam_id", keep="first")
+    sample = (
+        snapshots.filter(pl.col("snapshot_time_s") <= end_seconds)
+        .sort("snapshot_time_s")
+        .unique("steam_id", keep="last")
+        .select("steam_id", "snapshot_time_s", *_LANE_STATS)
+    )
+    players = (
+        _roster(demo)
+        .join(lanes, on="steam_id", how="left")
+        .join(sample, on="steam_id", how="left")
+        .with_columns(
+            lane=pl.when(pl.col("lane").is_in([1, 3, 4, 6])).then(pl.col("lane"))
+        )
+        .sort("lane", "team_num", "hero_id", nulls_last=True)
+    )
+    if by == "player":
+        return players
+    return (
+        players.drop_nulls("lane")
+        .group_by("lane", "team_num")
+        .agg(
+            pl.col("hero_id").alias("hero_ids"),
+            pl.col("snapshot_time_s").alias("snapshot_times_s"),
+            *(
+                pl.when(pl.col(name).is_not_null().all())
+                .then(pl.col(name).cast(pl.Int64).sum())
+                .alias(name)
+                for name in _LANE_STATS
+            ),
+        )
+        .sort("lane", "team_num")
+    )
+
+
+def pickup_stats(
+    demo: Demo,
+    *,
+    end_tick: int | None = None,
+    data_version: str | None = None,
+) -> pl.DataFrame:
+    """Read cumulative permanent bonuses and infer counts by pickup tier.
+
+    Args:
+        demo: Replay to analyze.
+        end_tick: Exact recorded tick, defaulting to game over.
+        data_version: Matching boon-data version, defaulting to the newest
+            installed version or the latest release if none are installed.
+
+    Returns:
+        A row per player and identified pickup stat. Movement speed is in m/s.
+        Counts are null for sources without a known, integral pickup multiple.
+    """
+    tick = demo.game_over_tick if end_tick is None else end_tick
+    if tick is None:
+        raise ValueError("end_tick is required when the demo has no game-over event")
+    select_ticks(tick)
+    if tick > demo.total_ticks:
+        raise ValueError("end_tick is beyond the recording")
+    version = _catalog_version(data_version)
+    frame = demo._pickup_stats(data.update(version), tick)
+    return (
+        _roster(demo)
+        .join(frame, on="steam_id")
+        .with_columns(tick=pl.lit(tick, dtype=pl.Int32), data_version=pl.lit(version))
+        .sort("team_num", "hero_id", "stat_type")
+    )
 
 
 def in_combat(demo: Demo) -> pl.DataFrame:

@@ -98,7 +98,7 @@ impl Demo {
             game_mode,
             paused_ticks: None,
             cached_datasets: DatasetCache::default(),
-            cached_barriers: std::sync::OnceLock::new(),
+            cached_barriers: Default::default(),
             cached_summary: None,
             cached_ziplines: std::sync::OnceLock::new(),
             game_over: None,
@@ -438,7 +438,7 @@ impl Demo {
 
     /// Convert a tick number to seconds elapsed, excluding paused time.
     ///
-    /// Automatically loads ``world_ticks`` on first call to determine pauses.
+    /// Loads ``world_ticks`` if no earlier pass collected pause history.
     ///
     /// Args:
     ///     tick: The game tick to convert.
@@ -456,7 +456,7 @@ impl Demo {
 
     /// Convert a tick number to a clock time string (for example, ``"3:14"``), excluding paused time.
     ///
-    /// Automatically loads ``world_ticks`` on first call to determine pauses.
+    /// Loads ``world_ticks`` if no earlier pass collected pause history.
     ///
     /// Args:
     ///     tick: The game tick to convert.

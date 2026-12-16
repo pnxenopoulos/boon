@@ -9,7 +9,7 @@ Use this guide to set up Boon, do tests, and submit changes.
 
 ## Prerequisites
 
-- **Rust** (stable) &mdash; install with [rustup](https://rustup.rs)
+- **Rust** &mdash; 1.88 or later for the parser and CLI, 1.94 or later to build the Python bindings. Install with [rustup](https://rustup.rs).
 - **Python 3.11–3.15** &mdash; for the Python bindings
 - **cargo-nextest** &mdash; `cargo install cargo-nextest --locked`
 - **maturin** &mdash; `pip install maturin` (or `uv add maturin`)
@@ -329,6 +329,32 @@ for old formats.
 3. Run `cargo fmt`, `cargo clippy`, and the tests.
 4. Open a pull request against `main`. Describe the change and its reason.
 
+### Pull request titles
+
+Use the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+format `type(scope): summary` for the PR title. Choose the type that best
+describes the main change, even when the PR also includes tests or documentation.
+
+| Type | When to use it | Example title |
+| --- | --- | --- |
+| `feat` | Add a capability | `feat(stats): add lane totals by team` |
+| `fix` | Correct a bug | `fix(parser): keep dead heroes in snapshots` |
+| `perf` | Improve speed or memory use | `perf(parser): reuse cached barrier history` |
+| `refactor` | Change internal structure while preserving behavior | `refactor(cli): share dataset validation` |
+| `docs` | Update documentation | `docs(python): explain combat time windows` |
+| `test` | Add or correct test coverage | `test(stats): cover pauses during combat` |
+| `build` | Change dependencies, packaging, or build tools | `build(proto): update the protobuf compiler` |
+| `ci` | Change automation | `ci: test wheels on Python 3.14` |
+| `chore` | Handle routine repository maintenance | `chore: ignore local benchmark reports` |
+
+Use a short, lowercase scope for the affected area. Omit the parentheses
+when no single scope fits. Start the summary with an imperative verb such as
+`add`, `fix`, or `remove` and leave off the final period.
+
+For a breaking change, put `!` immediately before the colon, as in
+`feat(python)!: rename the player ID column`. Explain the impact and migration
+steps in the PR description and update the [changelog](crates/boon-python/docs/changelog.md).
+
 ## Reporting Issues
 
 Open an issue on [GitHub](https://github.com/pnxenopoulos/boon/issues). Include
@@ -338,11 +364,3 @@ this information in a bug report:
 - Steps to reproduce the problem.
 - Expected behavior and actual behavior.
 - Demo match ID, if applicable.
-
-## Performance investigations
-
-See [the benchmark guide](crates/boon-python/benchmarks/README.md) for Python
-API workloads, Rust parser phases, before/after comparisons and profiling.
-Build optimized binaries, keep the benchmark harness identical across revisions,
-and compare output fingerprints as well as timing. CI smoke-tests the harness;
-use repeated measurements on an idle machine for performance decisions.

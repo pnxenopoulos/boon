@@ -59,8 +59,9 @@ def snapshots(
 
     Notes:
         Supply a selector or tick window. A window alone returns every recorded
-        tick inside it. Player, world, and trooper queries use direct seeks or
-        parallel segments. Zipline queries reuse one cached serial history.
+        tick inside it. Queries reuse loaded player, world, and trooper frames.
+        Otherwise the parser uses direct seeks or replay segments. Zipline
+        queries reuse one cached serial history.
         With data_version, ammo is fraction * finite capacity, rounded to the
         nearest integer with halves rounded up. unlimited_ammo reads INFINITE_CLIP
         from the predicted-state mask and does not change capacity. Missing or

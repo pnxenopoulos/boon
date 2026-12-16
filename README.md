@@ -200,6 +200,9 @@ Each dataset is a `Demo` property that returns a [Polars](https://pola.rs) DataF
 | `item_purchases` | Recorded item changes and matched upgrade components |
 | `ability_upgrades` | Hero ability point spending (tier 1-3) |
 | `ability_ticks` | Ability cooldown, charge, and slot state changes |
+| `melee_attacks` | Trigger tick, attacker, ability ID, and type of each melee swing |
+| `parries` | Confirmed melee parries with the defender, attacker, and both ability IDs |
+| `ability_usages` | Observed non-melee cast completions and successful Counterspell procs |
 | `abilities` | Important ability usage events |
 | `flex_slots` | Flex slot unlock events for each team |
 | `chat` | In-game chat messages (all chat and team chat) |

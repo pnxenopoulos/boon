@@ -322,8 +322,10 @@ def stats(
         "kill-participation",
         "--metric",
         "-m",
-        help="Metric to compute: kill-participation, time-dead, or in-combat.",
+        help="Choose kill-participation, time-dead, in-combat, economy, positioning, combat, lane, lane-pairs, or pickups.",
     ),
+    data_version: str | None = typer.Option(None, help="Client version for combat and pickups."),
+    end_seconds: float = typer.Option(600.0, help="Match-clock cutoff for lane and lane-pairs."),
     limit: int = _LIMIT_OPT,
     as_json: bool = _JSON_OPT,
 ) -> None:
@@ -331,7 +333,9 @@ def stats(
 
     Args:
         file: Local Deadlock .dem path validated by Typer.
-        metric: kill-participation (default), time-dead, or in-combat.
+        metric: Player or lane metric. Defaults to kill-participation.
+        data_version: Matching boon-data version for combat and pickups.
+        end_seconds: Last eligible sample time for lane metrics.
         limit: Maximum rows to show; 0 means all for commands, and None means all for the helper.
         as_json: Print JSON instead of a text table when True.
 
@@ -346,6 +350,12 @@ def stats(
         "kill-participation": demo.kill_participation,
         "time-dead": demo.time_dead,
         "in-combat": demo.in_combat,
+        "economy": demo.economy_stats,
+        "positioning": demo.positioning_stats,
+        "combat": lambda: demo.combat_stats(data_version=data_version),
+        "lane": lambda: demo.lane_stats(end_seconds=end_seconds),
+        "lane-pairs": lambda: demo.lane_stats(end_seconds=end_seconds, by="lane"),
+        "pickups": lambda: demo.pickup_stats(data_version=data_version),
     }
     fn = metrics.get(metric)
     if fn is None:

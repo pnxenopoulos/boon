@@ -46,6 +46,7 @@ mod names;
 mod player_states;
 mod runtime;
 mod snapshots;
+mod stats;
 mod ziplines;
 
 use datasets::*;
@@ -85,7 +86,7 @@ struct Demo {
     // Sorted ticks where the game was paused (lazily built from world_ticks)
     paused_ticks: Option<Vec<i32>>,
     cached_datasets: DatasetCache,
-    cached_barriers: std::sync::OnceLock<BarrierTimeline>,
+    cached_barriers: std::sync::Mutex<BarrierTimeline>,
     cached_summary: Option<SummaryFrames>,
     cached_ziplines: std::sync::OnceLock<boon_parser::ziplines::ZiplineHistory>,
     // Game over state: (winning_team_num, tick), None if no event found
@@ -126,13 +127,11 @@ fn _boon(m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod barrier_state_tests {
     use super::{BARRIER_TRACKER_MODIFIER_ID, BarrierTimeline};
     use boon_proto::proto::CModifierTableEntry;
-    use std::collections::HashMap;
 
     #[test]
     fn barrier_history_merges_changes_and_keeps_pawn_generations_separate() {
         let mut timeline = BarrierTimeline::default();
         let mut state = boon_parser::ModifierState::default();
-        let mut serials = HashMap::new();
         let parent = 42;
         for (tick, entry) in [
             (
@@ -197,7 +196,7 @@ mod barrier_state_tests {
             ),
         ] {
             for change in state.apply_delta(0, entry) {
-                timeline.apply(tick, change, &mut serials);
+                timeline.apply(tick, change);
             }
         }
         for (tick, expected) in [
@@ -224,7 +223,7 @@ mod barrier_state_tests {
                     ..Default::default()
                 },
             ) {
-                timeline.apply(tick, change, &mut serials);
+                timeline.apply(tick, change);
             }
             assert_eq!(timeline.remaining(tick, 43), 0.0);
         }

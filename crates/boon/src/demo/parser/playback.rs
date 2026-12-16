@@ -9,6 +9,21 @@ use super::{CitadelAdapter, Context, GameEvent, HEADER_SIZE, Parser};
 
 const DEFAULT_TICK_INTERVAL: f32 = 1.0 / 30.0;
 
+/// A single continuation of the ordered modifier stream. The playback
+/// checkpoint and merged rows must always refer to the same completed tick.
+pub struct ModifierCursor {
+    replay: std::sync::Arc<()>,
+    through: i32,
+    resume: Option<Box<(PlaybackCheckpoint<CitadelAdapter>, crate::ModifierState)>>,
+}
+
+impl ModifierCursor {
+    /// Whether all packet changes up to and including this tick were visited.
+    pub fn covers(&self, tick: i32) -> bool {
+        tick <= self.through
+    }
+}
+
 /// A schema-bound field selection shared by independent seeks and replay segments.
 pub struct ReplayQuery<'a> {
     parser: DemoParser<'a>,
@@ -248,10 +263,60 @@ impl Parser {
         mut visit: impl FnMut(i32, crate::ModifierChange),
     ) -> Result<()> {
         let mut state = crate::ModifierState::default();
-        self.decode_stat_ticks(i32::MAX, &std::collections::HashSet::new(), |ctx| {
-            for change in state.update(ctx) {
-                visit(ctx.tick(), change);
+        self.decode_stat_ticks(i32::MAX, &HashSet::new(), |ctx| {
+            state.visit_changes(ctx, |change| visit(ctx.tick(), change));
+        })
+    }
+
+    /// Visit only the new modifier changes through an inclusive tick.
+    ///
+    /// Start with `None`, then pass back the returned cursor. Earlier requests
+    /// are no-ops. Relay keyframes cannot replace the accumulated packet deltas.
+    /// At the end of the stream the cursor releases the decoded replay state.
+    /// # Errors
+    /// Returns an error for a foreign cursor or an invalid packet. Discard
+    /// any partial visitor output if replay fails.
+    pub fn visit_modifier_changes_through(
+        &self,
+        previous: Option<ModifierCursor>,
+        tick: i32,
+        mut visit: impl FnMut(i32, crate::ModifierChange),
+    ) -> Result<ModifierCursor> {
+        let (checkpoint, mut state) = if let Some(cursor) = previous {
+            if !std::sync::Arc::ptr_eq(&cursor.replay, self.replay_identity()) {
+                return Err(Error::Parse {
+                    context: "modifier cursor belongs to a different replay".into(),
+                });
             }
+            if cursor.covers(tick) {
+                return Ok(cursor);
+            }
+            let (checkpoint, state) = *cursor.resume.expect("incomplete modifier cursor");
+            // Before the first packet, the checkpoint still reports the
+            // signon tick. Another earlier-than-signon query must start fresh.
+            (
+                (checkpoint.state().tick() <= tick).then_some(checkpoint),
+                state,
+            )
+        } else {
+            (None, crate::ModifierState::default())
+        };
+        let last_tick = self.prepared()?.index().distinct_ticks().last().copied();
+        let complete = tick == i32::MAX || last_tick.is_some_and(|last| tick >= last);
+        let resume = if tick == i32::MAX && checkpoint.is_none() {
+            self.visit_modifier_changes(visit)?;
+            None
+        } else {
+            let playback =
+                self.stat_checkpoint(checkpoint.as_ref(), tick, &HashSet::new(), |ctx| {
+                    state.visit_changes(ctx, |change| visit(ctx.tick(), change));
+                })?;
+            (!complete).then(|| Box::new((playback, state)))
+        };
+        Ok(ModifierCursor {
+            replay: self.replay_identity().clone(),
+            through: if complete { i32::MAX } else { tick },
+            resume,
         })
     }
 
@@ -384,6 +449,59 @@ mod tests {
             bytes.extend(body);
         }
         Parser::from_bytes(bytes)
+    }
+
+    #[test]
+    fn modifier_cursor_stops_at_inclusive_bound_and_resumes_across_gaps() {
+        use EDemoCommands::*;
+        let parser = replay_with([
+            (DemPacket, 1, vec![]),
+            (DemFullPacket, 10, vec![]),
+            (DemPacket, 20, vec![]),
+            (DemStop, 21, vec![]),
+        ]);
+        let advance = |previous, tick| {
+            parser
+                .visit_modifier_changes_through(previous, tick, |_, _| unreachable!())
+                .unwrap()
+        };
+        let before = advance(None, -100);
+        let before = advance(Some(before), -90);
+        let cursor = advance(Some(before), 1);
+        assert!(cursor.covers(1));
+        assert!(!cursor.covers(10));
+        let cursor = advance(Some(cursor), 12);
+        assert_eq!(cursor.resume.as_ref().unwrap().0.state().tick(), 10);
+        assert!(cursor.covers(12));
+        let cursor = advance(Some(cursor), 3);
+        assert!(cursor.covers(12));
+        let cursor = advance(Some(cursor), 20);
+        assert!(cursor.covers(i32::MAX));
+        assert!(cursor.resume.is_none());
+        let other = replay_with([(DemStop, 1, vec![])]);
+        assert!(
+            other
+                .visit_modifier_changes_through(Some(cursor), 1, |_, _| {})
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn modifier_cursor_does_not_decode_later_corrupt_packets() {
+        use EDemoCommands::*;
+        let parser = replay_with([
+            (DemPacket, 1, vec![]),
+            (DemPacket, 2, vec![0xff]),
+            (DemStop, 3, vec![]),
+        ]);
+        let cursor = parser
+            .visit_modifier_changes_through(None, 1, |_, _| {})
+            .unwrap();
+        assert!(
+            parser
+                .visit_modifier_changes_through(Some(cursor), 2, |_, _| {})
+                .is_err()
+        );
     }
 
     #[test]

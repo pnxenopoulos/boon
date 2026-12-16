@@ -37,6 +37,7 @@ except ImportError as error:  # pragma: no cover - the extra is installed in tes
     ) from error
 
 from boon import data, patron_phase_names, team_names
+from boon.win_prob import DEFAULT_MODEL
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -51,6 +52,7 @@ __all__ = [
     "radar",
     "summary",
     "timeline",
+    "win_probability",
 ]
 
 # Private plot defaults. See the repository DESIGN.md for the visual guide.
@@ -903,6 +905,102 @@ def timeline(
         facecolor=_BACKGROUND,
         edgecolor="none",
         labelcolor=_FOREGROUND,
+        prop={"family": _FONT["family"], "size": _FONT["body"]},
+    )
+    fig.tight_layout()
+    return fig, ax
+
+
+def win_probability(
+    demo: Demo,
+    *,
+    every: int = 64,
+    model: str = DEFAULT_MODEL,
+    ax: Axes | None = None,
+) -> tuple[Figure, Axes]:
+    """Plot Archmother's estimated chance of winning a standard 6v6 match.
+
+    Args:
+        demo: Boon Demo to score.
+        every: Tick stride, defaulting to 64.
+        model: Defaults to model/glm-win-all/v0.1, using the same catalogs
+            and feature definitions as Demo.win_probability().
+        ax: Existing matplotlib Axes, or None to create a figure.
+
+    Returns:
+        Matplotlib Figure and Axes. Shading indicates the favored team.
+        Dashes indicate incomplete player observations.
+
+    Raises:
+        ValueError: No active snapshots are available or the request is invalid.
+    """
+    scores = demo.win_probability(every=every, model=model)
+    if scores.is_empty():
+        raise ValueError("No active snapshots available for win probability.")
+    # Only the chart uses the display clock. The GLM uses recording time.
+    offset = demo.pregame_seconds
+    minutes = ((scores["elapsed_seconds"] - (offset or 0.0)) / 60).to_numpy()
+    p = scores["archmother_win_probability"].to_numpy()
+    fig, ax = _axes(ax, (_TIMELINE["width"], _TIMELINE["height"]))
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", alpha=_OPACITY["grid"], color=_MUTED)
+    ax.axhline(0.5, color=_MUTED, linewidth=0.9)
+    for team, favored in ((3, p >= 0.5), (2, p < 0.5)):
+        ax.fill_between(
+            minutes,
+            0.5,
+            p,
+            where=favored,
+            interpolate=True,
+            color=_PALETTE["teams"][str(team)],
+            alpha=0.5,
+            linewidth=0,
+            label=f"{_team_label(team)} favored",
+        )
+    if not scores["players_complete"].all():
+        ax.plot(
+            minutes,
+            p,
+            color=_FOREGROUND,
+            linewidth=1.25,
+            linestyle=(0, (3, 2)),
+            label="Incomplete roster",
+        )
+    complete = scores.select(
+        pl.when(pl.col("players_complete")).then(pl.col("archmother_win_probability"))
+    ).to_series()
+    ax.plot(minutes, complete.to_numpy(), color=_FOREGROUND, linewidth=1.5)
+    if len(minutes) == 1:
+        ax.scatter(minutes, p, color=_FOREGROUND)
+    ax.set_ylim(0, 1)
+    ax.set_yticks([0, 0.25, 0.5, 0.75, 1])
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:.0%}"))
+    ax.margins(x=0)
+    ax.set_xlabel(
+        _NUMBER["time_axis"] + " (min)"
+        if offset is not None
+        else "Active recording time (min)",
+        color=_MUTED,
+    )
+    ax.set_title(
+        "Archmother Win Probability",
+        loc="left",
+        color=_FOREGROUND,
+        weight=_FONT["heading_weight"],
+        pad=_TIMELINE["title_pad"],
+        fontsize=_FONT["title"],
+        fontfamily=_FONT["family"],
+    )
+    ax.set_title(
+        f"Match {demo.match_id}", loc="right", color=_MUTED, fontsize=_FONT["body"]
+    )
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(0, -0.18),
+        ncols=3,
+        frameon=False,
+        labelcolor=_FOREGROUND,
+        borderaxespad=0,
         prop={"family": _FONT["family"], "size": _FONT["body"]},
     )
     fig.tight_layout()

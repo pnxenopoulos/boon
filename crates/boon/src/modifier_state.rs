@@ -7,7 +7,7 @@
 pub(crate) mod lifetimes;
 
 use lifetimes::ModifierLifetimes;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use boon_proto::proto::CModifierTableEntry;
 use prost::Message;
@@ -68,14 +68,22 @@ impl ModifierState {
 
     /// Apply the entries touched by this tick's string-table delta.
     pub fn update(&mut self, ctx: &Context) -> Vec<ModifierChange> {
-        let Some(table) = ctx.string_tables().find_table("ActiveModifiers") else {
-            return Vec::new();
-        };
-        self.apply_table_changes(table)
+        let mut changes = Vec::new();
+        self.visit_changes(ctx, |change| changes.push(change));
+        changes
     }
 
-    fn apply_table_changes(&mut self, table: &crate::StringTable) -> Vec<ModifierChange> {
-        let mut changes = Vec::new();
+    pub(crate) fn visit_changes(&mut self, ctx: &Context, visit: impl FnMut(ModifierChange)) {
+        if let Some(table) = ctx.string_tables().find_table("ActiveModifiers") {
+            self.visit_table_changes(table, visit);
+        }
+    }
+
+    fn visit_table_changes(
+        &mut self,
+        table: &crate::StringTable,
+        mut visit: impl FnMut(ModifierChange),
+    ) {
         for change in table.changes() {
             // Keyframe snapshots are table state, not new modifier events.
             if change.kind == pbdems2::entity::StringTableChangeKind::Snapshot {
@@ -89,11 +97,12 @@ impl ModifierState {
             else {
                 continue;
             };
-            if let Ok(delta) = CModifierTableEntry::decode(data) {
-                changes.extend(self.apply_delta(change.index, delta));
+            if let Ok(delta) = CModifierTableEntry::decode(data)
+                && let Some(change) = self.merge_delta(delta)
+            {
+                visit(change);
             }
         }
-        changes
     }
 
     /// Build live state from a complete string-table snapshot.
@@ -106,7 +115,7 @@ impl ModifierState {
         let Some(table) = ctx.string_tables().find_table("ActiveModifiers") else {
             return;
         };
-        for (index, table_entry) in table.entries().iter().enumerate() {
+        for table_entry in table.entries() {
             let Some(data) = table_entry
                 .user_data
                 .as_deref()
@@ -115,7 +124,7 @@ impl ModifierState {
                 continue;
             };
             if let Ok(delta) = CModifierTableEntry::decode(data) {
-                self.apply_delta(index, delta);
+                self.merge_delta(delta);
             }
         }
     }
@@ -126,45 +135,43 @@ impl ModifierState {
         _index: usize,
         delta: CModifierTableEntry,
     ) -> Vec<ModifierChange> {
-        let Some(serial) = delta.serial_number else {
-            return Vec::new();
-        };
-        let mut changes = Vec::with_capacity(1);
+        self.merge_delta(delta).into_iter().collect()
+    }
+
+    // One wire delta affects at most one serial. Stream its change without
+    // allocating a temporary vector for each write in a whole-replay scan.
+    #[inline]
+    fn merge_delta(&mut self, delta: CModifierTableEntry) -> Option<ModifierChange> {
+        let serial = delta.serial_number?;
 
         // Table slots carry events. Reusing a slot does not end the previous
         // serial's effect (for example, an equipped item's intrinsic modifier).
         // Only an explicit removal ends raw state; effective state also expires.
         if delta.entry_type.unwrap_or(1) == 2 {
-            if let Some(entry) = self.by_serial.remove(&serial) {
-                changes.push(ModifierChange {
-                    kind: ModifierChangeKind::Removed,
-                    serial,
-                    entry,
-                });
-            }
-            return changes;
+            return Some(ModifierChange {
+                kind: ModifierChangeKind::Removed,
+                serial,
+                entry: self.by_serial.remove(&serial)?,
+            });
         }
 
         match self.by_serial.entry(serial) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(delta.clone());
-                changes.push(ModifierChange {
+                Some(ModifierChange {
                     kind: ModifierChangeKind::Applied,
                     serial,
                     entry: delta,
-                });
+                })
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => {
-                if merge_entry(slot.get_mut(), delta) {
-                    changes.push(ModifierChange {
-                        kind: ModifierChangeKind::Changed,
-                        serial,
-                        entry: slot.get().clone(),
-                    });
-                }
+                merge_entry(slot.get_mut(), delta).then(|| ModifierChange {
+                    kind: ModifierChangeKind::Changed,
+                    serial,
+                    entry: slot.get().clone(),
+                })
             }
         }
-        changes
     }
 }
 
@@ -245,8 +252,38 @@ fn pause_adjusted_time(simulation_time: f32, paused_ticks: u32, interval: f32) -
 pub struct EffectiveModifierState {
     raw: ModifierState,
     effective_by_serial: HashMap<u32, CModifierTableEntry>,
+    // One timer per finite application. Refreshes replace the timer so the
+    // queue stays bounded even for modifiers that refresh on every tick.
+    deadlines: BTreeSet<(Deadline, u32)>,
     ended_applications: HashMap<u32, ModifierApplication>,
     lifetimes: ModifierLifetimes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Deadline(f32);
+
+impl Deadline {
+    fn for_entry(entry: &CModifierTableEntry) -> Option<Self> {
+        // Zero and negative durations have externally controlled lifetimes.
+        let duration = entry.duration.filter(|d| *d > 0.0 && d.is_finite())?;
+        let at = entry.last_applied_time? + duration;
+        at.is_finite().then_some(Self(at))
+    }
+}
+
+// Only finite timestamps enter the queue.
+impl Eq for Deadline {}
+
+impl Ord for Deadline {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.partial_cmp(&other.0).expect("finite deadline")
+    }
+}
+
+impl PartialOrd for Deadline {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Recorded identity of one application, separate from later payload changes.
@@ -332,6 +369,11 @@ impl EffectiveModifierState {
             .filter(|(_, entry)| modifier_is_effective_at(entry, game_time))
             .map(|(&serial, entry)| (serial, entry.clone()))
             .collect();
+        self.deadlines = self
+            .effective_by_serial
+            .iter()
+            .filter_map(|(&serial, entry)| Some((Deadline::for_entry(entry)?, serial)))
+            .collect();
         self.lifetimes.rebuild(ctx, &self.effective_by_serial);
     }
 
@@ -339,15 +381,24 @@ impl EffectiveModifierState {
     pub fn clear(&mut self) {
         self.raw.clear();
         self.effective_by_serial.clear();
+        self.deadlines.clear();
         self.ended_applications.clear();
         self.lifetimes.clear();
+    }
+
+    fn remove_effective(&mut self, serial: u32) -> Option<CModifierTableEntry> {
+        let entry = self.effective_by_serial.remove(&serial)?;
+        if let Some(at) = Deadline::for_entry(&entry) {
+            self.deadlines.remove(&(at, serial));
+        }
+        Some(entry)
     }
 
     /// End effects using additional replay evidence, while keeping raw payloads.
     /// A changed stack/value cannot revive the same application. A new recorded
     /// application time can; it may need fields retained in the raw row.
     fn end_application(&mut self, serial: u32) -> Option<ModifierChange> {
-        let entry = self.effective_by_serial.remove(&serial)?;
+        let entry = self.remove_effective(serial)?;
         self.ended_applications
             .insert(serial, ModifierApplication::from(&entry));
         Some(ModifierChange {
@@ -379,7 +430,7 @@ impl EffectiveModifierState {
                 // Explicit removal, dispel, and owner cleanup take
                 // precedence over the duration deadline. If the timer already
                 // ended the effect, suppress this later table cleanup.
-                if let Some(entry) = self.effective_by_serial.remove(&serial) {
+                if let Some(entry) = self.remove_effective(serial) {
                     changes.push(ModifierChange {
                         kind: ModifierChangeKind::Removed,
                         serial,
@@ -399,11 +450,20 @@ impl EffectiveModifierState {
                 // A finite modifier can use the same serial for a refresh. If
                 // its old lifetime ended, this is a new effective application
                 // even though the raw table calls it a change.
-                let kind = if self
+                let previous = self
                     .effective_by_serial
-                    .insert(serial, change.entry.clone())
-                    .is_some()
-                {
+                    .insert(serial, change.entry.clone());
+                let old = previous.as_ref().and_then(Deadline::for_entry);
+                let new = Deadline::for_entry(&change.entry);
+                if old != new {
+                    if let Some(at) = old {
+                        self.deadlines.remove(&(at, serial));
+                    }
+                    if let Some(at) = new {
+                        self.deadlines.insert((at, serial));
+                    }
+                }
+                let kind = if previous.is_some() {
                     ModifierChangeKind::Changed
                 } else {
                     ModifierChangeKind::Applied
@@ -413,7 +473,7 @@ impl EffectiveModifierState {
                     serial,
                     entry: change.entry,
                 });
-            } else if let Some(entry) = self.effective_by_serial.remove(&serial) {
+            } else if let Some(entry) = self.remove_effective(serial) {
                 // Aura exit and a shortened deadline are effective removals
                 // even when the replicated row stays present. A later aura
                 // entry or refresh becomes a new application.
@@ -425,15 +485,19 @@ impl EffectiveModifierState {
             }
         }
 
-        // Most ticks do not change the string table. Timed expiry must still
-        // run on every tick. Sort serials so event order does not depend on
-        // HashMap iteration order.
-        let mut expired: Vec<_> = self
-            .effective_by_serial
-            .iter()
-            .filter(|(_, entry)| !modifier_is_effective_at(entry, game_time))
-            .map(|(&serial, _)| serial)
-            .collect();
+        // Process writes first. Several different deadlines can land on one
+        // recorded tick, whose removals must still be emitted in serial order.
+        let Some(now) = game_time.filter(|now| now.is_finite()) else {
+            return changes;
+        };
+        let mut expired = Vec::new();
+        while let Some(&(at, serial)) = self.deadlines.first() {
+            if at.0 > now {
+                break;
+            }
+            self.deadlines.pop_first();
+            expired.push(serial);
+        }
         expired.sort_unstable();
         for serial in expired {
             if let Some(entry) = self.effective_by_serial.remove(&serial) {
@@ -467,17 +531,10 @@ pub fn modifier_is_effective_at(entry: &CModifierTableEntry, game_time: Option<f
         return false;
     }
 
-    let (Some(now), Some(applied), Some(duration)) = (
-        game_time.filter(|value| value.is_finite()),
-        entry.last_applied_time.filter(|value| value.is_finite()),
-        entry.duration.filter(|value| value.is_finite()),
-    ) else {
-        return true;
-    };
-
-    // Only a positive duration is a self-contained deadline. Negative values
-    // mean indefinite, while zero is used by externally controlled modifiers.
-    duration <= 0.0 || now < applied + duration
+    match (game_time, Deadline::for_entry(entry)) {
+        (Some(now), Some(at)) if now.is_finite() => now < at.0,
+        _ => true,
+    }
 }
 
 /// Merge present fields and report whether the delta changes the stored values.
@@ -615,7 +672,10 @@ mod tests {
             )])
             .unwrap();
         let mut state = ModifierState::default();
-        let changes = state.apply_table_changes(tables.find_table("ActiveModifiers").unwrap());
+        let mut changes = Vec::new();
+        state.visit_table_changes(tables.find_table("ActiveModifiers").unwrap(), |change| {
+            changes.push(change);
+        });
         assert_eq!(
             changes
                 .iter()
@@ -988,6 +1048,41 @@ mod tests {
             state.entries().get(&7).unwrap().modifier_subclass,
             Some(100)
         );
+    }
+
+    #[test]
+    fn timers_replace_refreshes_and_expire_in_serial_order_after_clock_gaps() {
+        let mut state = EffectiveModifierState::default();
+        for (serial, duration) in [(7, 4.0), (8, 2.0), (9, 1.0)] {
+            let initial = CModifierTableEntry {
+                last_applied_time: Some(10.0),
+                duration: Some(duration),
+                ..active(serial)
+            };
+            let applied = state.raw.apply_delta(serial as usize, initial);
+            state.reconcile(applied, Some(10.0));
+        }
+        // Refresh on the original deadline. A stale timer must not remove the new application.
+        let refresh = state.raw.apply_delta(
+            9,
+            CModifierTableEntry {
+                serial_number: Some(9),
+                last_applied_time: Some(11.0),
+                duration: Some(5.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.reconcile(refresh, Some(11.0)).len(), 1);
+        assert_eq!(state.deadlines.len(), 3);
+        for clock in [None, Some(f32::NAN), Some(11.0)] {
+            assert!(state.reconcile(Vec::new(), clock).is_empty());
+        }
+        let expired = state.reconcile(Vec::new(), Some(15.0));
+        assert_eq!(expired.iter().map(|c| c.serial).collect::<Vec<_>>(), [7, 8]);
+        assert!(state.entries().contains_key(&9));
+        state.end_application(9).unwrap();
+        assert!(state.deadlines.is_empty());
+        assert!(state.reconcile(Vec::new(), Some(20.0)).is_empty());
     }
 
     #[test]

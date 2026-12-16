@@ -42,6 +42,17 @@ def test_info() -> None:
     assert "match_id" in result.stdout
 
 
+def test_lane_stats_json() -> None:
+    result = runner.invoke(
+        app,
+        ["stats", str(_require_demo_fixture()), "-m", "lane-pairs", "--end-seconds", "400", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    pairs = json.loads(result.stdout)
+    assert len(pairs) == 6
+    assert all(pair["snapshot_times_s"] == [360, 360] for pair in pairs)
+
+
 def test_info_json() -> None:
     result = runner.invoke(app, ["info", str(_require_demo_fixture()), "--json"])
     assert result.exit_code == 0

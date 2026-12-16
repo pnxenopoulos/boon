@@ -75,6 +75,53 @@ def assert_displayed_total(actual: int, displayed: str) -> None:
     assert actual == pytest.approx(float(value) * 1000, rel=0, abs=precision / 2)
 
 
+def test_combat_matches_recorded_state_and_nearby_players(
+    demo: Demo, catalog: None, fight: pl.DataFrame
+) -> None:
+    result = demo.combat_stats(start_tick=TICK, end_tick=TICK, data_version="6712")
+    states = demo.player_states(ticks=TICK, data_version="6712")
+    positions = fight.join(demo.players.select("steam_id", "team_num"), on="steam_id")
+    assert result.height == positions.height == 12
+    for row in result.iter_rows(named=True):
+        player = pl.col("steam_id") == row["steam_id"]
+        active = "IN_COMBAT" in states.filter(player)["states"][0]
+        assert row["pct_in_combat"] == 100 * active
+        subject = positions.filter(player).row(0, named=True)
+        distance_sq = sum((pl.col(k) - subject[k]) ** 2 for k in ("x", "y", "z"))
+        nearby = positions.filter(
+            pl.col("is_alive") & (distance_sq <= (30 / 0.0254) ** 2)
+        )
+        allies = nearby.filter(pl.col("team_num") == row["team_num"]).height
+        outnumbered = active and subject["is_alive"] and nearby.height > 2 * allies
+        assert row["seconds_outnumbered"] == int(outnumbered) / demo.tick_rate
+
+
+def test_full_combat_timing(demo: Demo, catalog: None) -> None:
+    result = demo.combat_stats(data_version="6712")
+    player = result.filter(pl.col("steam_id") == MCGINNIS).row(0, named=True)
+    assert player["ticks_in_combat"] == 59388
+    assert player["seconds_in_combat"] == 927.9375
+    assert player["seconds_outnumbered"] == 19.25
+    assert player["pct_in_combat"] == pytest.approx(100 * 59388 / demo.regulation_ticks)
+
+
+def test_pickup_totals_use_source_tiers(demo: Demo, catalog: None) -> None:
+    bonuses = demo.pickup_stats(data_version="6712")
+    ammo = bonuses.filter(
+        (pl.col("steam_id") == MCGINNIS) & (pl.col("stat_type") == "ammo")
+    )
+    assert ammo.select("amount", "count").rows() == [(14.0, 2)]
+    assert bonuses["tick"].unique().to_list() == [demo.game_over_tick]
+    assert demo.pickup_stats(end_tick=100, data_version="6712").is_empty()
+
+
+def test_default_stats_catalog_is_visible(demo: Demo, catalog: None, monkeypatch) -> None:
+    monkeypatch.setattr(data, "resolve_version", lambda _: "6712")
+    with pytest.warns(UserWarning, match="Using boon-data 6712"):
+        result = demo.combat_stats(start_tick=TICK, end_tick=TICK)
+    assert result["data_version"].unique().to_list() == ["6712"]
+
+
 @pytest.mark.parametrize("expected", SCOREBOARD, ids=lambda row: row["hero"])
 def test_final_roster_identity(demo, expected):
     roster = demo.players.filter(pl.col("steam_id") == expected["steam_id"]).row(
@@ -338,6 +385,30 @@ def test_mcginnis_soul_source_matches_recorded_summary(
         & (pl.col("source_id") == source)
     )
     assert rows.select(columns).rows() == [expected]
+
+
+def test_parried_melee_trigger_ticks(demo: Demo) -> None:
+    # The melee entities change m_flAttackTriggeredTime from zero on these ticks.
+    swings = demo.melee_attacks.filter(pl.col("tick").is_in([2828, 42610]))
+    assert swings.select("tick", "hero_id", "ability_id", "melee_type").rows() == [
+        (2828, 65, 2559648467, "heavy"),
+        (42610, 52, 511524160, "light"),
+    ]
+    assert demo.parries.filter(pl.col("tick").is_in([2828, 42610])).rows() == [
+        (2828, 79, 65, 2559648467, 664285540),
+        (42610, 79, 52, 511524160, 664285540),
+    ]
+
+
+def test_non_melee_cast_completions(demo: Demo) -> None:
+    # ImportantAbilityUsed independently names Shielded Sentry and two Ice Grenades.
+    casts = demo.ability_usages.filter(pl.col("tick").is_in([2322, 3058, 3846]))
+    assert casts.select("tick", "hero_id", "ability_id", "usage_kind").rows() == [
+        (2322, 8, 3133377790, "cast"),
+        (3058, 12, 18921423, "cast"),
+        (3846, 12, 18921423, "cast"),
+    ]
+    assert set(demo.melee_attacks["ability_id"]).isdisjoint(demo.ability_usages["ability_id"])
 
 
 @pytest.mark.parametrize("dataset", ["snapshots", "last_hits", "gold_sources"])

@@ -170,7 +170,7 @@ jobs:
           manylinux: "2014"
           args: --locked --out dist -m crates/boon-python/Cargo.toml --interpreter 3.11 3.12 3.13 3.14
 
-      # PyO3 0.27 supports Python through 3.14. Use the stable ABI on 3.15.
+      # Exercise the stable ABI wheel on Python 3.15.
       - name: Build compatible wheel for Python 3.15
         uses: PyO3/maturin-action@v1
         with:

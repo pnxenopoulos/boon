@@ -57,6 +57,73 @@ def test_barrier_snapshots_match_serial_reference(
     )
 
 
+@pytest.mark.parametrize("segments", [1, 4])
+def test_barriers_resume_after_backwards_and_clipped_queries(
+    barrier_reference, monkeypatch: pytest.MonkeyPatch, segments: int
+) -> None:
+    ticks, expected = barrier_reference
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", str(segments))
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    # Start with a bounded range, seek backwards, then extend the same history.
+    assert parsed.snapshots(ticks=-100).is_empty()
+    assert parsed.snapshots(ticks=-90).is_empty()
+    first, middle, last = ticks[0], ticks[len(ticks) // 2], ticks[-1]
+    for requested, end in [
+        ([first, middle, last], middle),
+        ([first], None),
+        ([last, first, middle, last], None),
+        (ticks, last),
+    ]:
+        actual = parsed.snapshots(ticks=requested, end_tick=end)
+        selected = [t for t in requested if end is None or t <= end]
+        assert_frame_equal(
+            actual.sort(["tick", "steam_id", "hero_id"]),
+            expected.filter(pl.col("tick").is_in(selected)),
+            check_exact=True,
+        )
+
+
+def test_filtered_snapshots_match_full_field_seeks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check all fields, including inventories, ammo, and barriers on cold and warm reads."""
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", "4")
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    datasets = ["player_ticks", "world_ticks"]
+    ticks = [1000, 10000, 120001, 187554]
+    # A window forces segment playback even for four ticks. Keep the direct
+    # seeks as an independent reference that decodes all entity fields.
+    cold = parsed.snapshots(datasets, ticks=ticks, start_tick=ticks[0])
+    warm = parsed.snapshots(datasets, ticks=ticks, start_tick=ticks[0])
+    reference = parsed.snapshots(datasets, ticks=ticks)
+    for dataset in datasets:
+        assert reference[dataset]["tick"].unique().sort().to_list() == ticks
+        for result in (cold, warm):
+            assert_frame_equal(result[dataset], reference[dataset], check_exact=True)
+
+
+def test_spectating_player_keeps_hero_snapshot_and_position(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # At 120001 hero 79's m_hPawn points at a CCitadelObserverPawn.
+    # m_hHeroPawn still references the dead hero with its actual stats.
+    tick = 120001
+    players = demo.player_ticks.filter(pl.col("tick") == tick)
+    assert players.height == players["steam_id"].n_unique() == 12
+    hero = players.filter(pl.col("hero_id") == 79)
+    assert hero.select(
+        "is_alive", "lifestate", "health", "level", "gold_net_worth"
+    ).rows() == [(False, 2, 0, 30, 31970)]
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", "4")
+    # More than four ticks exercises the filtered position-only reader.
+    positions = demo._player_positions(list(range(tick - 2, tick + 3)))
+    assert_frame_equal(
+        positions.filter(pl.col("tick") == tick).sort("hero_id"),
+        players.select("tick", "hero_id", "x", "y").sort("hero_id"),
+        check_exact=True,
+    )
+
+
 @pytest.mark.parametrize(("samples", "segments"), [(3, 1), (15, 1), (15, 4)])
 def test_player_positions_match_snapshot_columns(
     demo: Demo, monkeypatch: pytest.MonkeyPatch, samples: int, segments: int
@@ -66,12 +133,65 @@ def test_player_positions_match_snapshot_columns(
     ticks = available[:: max(1, len(available) // samples)][:samples]
     expected = full.filter(pl.col("tick").is_in(ticks))
     monkeypatch.setenv("BOON_TICK_SEGMENTS", str(segments))
-    positions = demo._player_positions(ticks)
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    positions = parsed._player_positions(ticks)
+    assert_frame_equal(demo._player_positions(ticks), expected, check_exact=True)
     assert_frame_equal(
         positions.sort(["tick", "hero_id"]),
         expected.sort(["tick", "hero_id"]),
         check_exact=True,
     )
+
+
+@pytest.mark.parametrize("segments", [1, 4])
+def test_bounded_snapshots_and_partial_cache_match_serial_rows(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch, segments: int
+) -> None:
+    monkeypatch.setenv("BOON_TICK_SEGMENTS", str(segments))
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    names = ["player_ticks", "world_ticks"]
+    start = 92130
+    stop = start + 64
+    window = pl.col("tick").is_between(start, stop)
+    fresh = parsed.snapshots(names, start_tick=start, end_tick=stop)
+    parsed.load("world_ticks")
+    ticks = [stop, start, start, start + 1, start + 3, start + 20, start + 35, stop + 1]
+    mixed = parsed.snapshots(names, ticks=ticks, start_tick=start, end_tick=stop)
+    for name in names:
+        expected = getattr(demo, name).filter(window)
+        assert_frame_equal(fresh[name], expected, check_exact=True)
+        assert_frame_equal(
+            mixed[name], expected.filter(pl.col("tick").is_in(ticks)), check_exact=True
+        )
+    assert_frame_equal(
+        parsed._player_positions(ticks),
+        demo._player_positions(ticks),
+        check_exact=True,
+    )
+
+
+def test_cached_snapshots_preserve_empty_schema_and_trooper_order(demo: Demo) -> None:
+    for name in ["player_ticks", "world_ticks", "troopers"]:
+        full = getattr(demo, name)
+        empty = demo.snapshots(name, ticks=[100, 200], start_tick=300)
+        assert_frame_equal(empty, full.head(0), check_exact=True)
+        assert_frame_equal(
+            demo.snapshots(name, start_tick=40930, end_tick=40970),
+            full.filter(pl.col("tick").is_between(40930, 40970)),
+            check_exact=True,
+        )
+
+
+def test_serial_world_and_match_metadata_match_independent_loads() -> None:
+    parsed = Demo(str(_require_demo_fixture()), preload=False)
+    parsed.load("objectives", "world_ticks")
+    demo = Demo(str(_require_demo_fixture()), preload=False)
+    assert_frame_equal(parsed.world_ticks, demo.world_ticks, check_exact=True)
+    assert parsed.game_over_tick == demo.game_over_tick
+    assert parsed.winning_team_num == demo.winning_team_num
+    assert_frame_equal(parsed.banned_heroes, demo.banned_heroes, check_exact=True)
+    assert_frame_equal(parsed.objectives, demo.objectives, check_exact=True)
+    assert parsed.tick_to_seconds(120001) == demo.tick_to_seconds(120001)
 
 
 def test_single_tick_matches_full_frame(demo: Demo) -> None:

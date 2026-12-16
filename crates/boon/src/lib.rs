@@ -66,6 +66,7 @@
 //! ```
 
 pub mod ability_ticks;
+pub mod ability_usages;
 pub mod catalog_names;
 pub mod data;
 pub mod demo;
@@ -78,6 +79,7 @@ pub mod heroes;
 pub mod hitgroups;
 pub mod io;
 pub mod lifestates;
+pub mod melee_attacks;
 pub mod modifier_state;
 pub mod patron_phases;
 pub mod player_states;
@@ -86,6 +88,7 @@ pub mod replay_inputs;
 pub mod rift;
 pub mod rulesets;
 pub mod stat_modifiers;
+pub mod stats;
 pub mod teams;
 pub mod urn;
 pub mod ziplines;
