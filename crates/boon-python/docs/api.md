@@ -584,6 +584,7 @@ libraries are required.
 
 For the earlier, catalog-free model, pass `model="model/glm-win/1.0"` to
 either the scorer or the plot. Street Brawl is unsupported.
+See {ref}`win-probability-models` for release tags and local files.
 
 Use a positive `every` stride or request exact `ticks`. The output has one
 row per selected active tick in chronological order. Boon skips paused ticks,
@@ -611,6 +612,45 @@ The draft and observed objectives still contribute. A change in coverage can
 therefore cause a jump even when no objective changed hands. An incomplete
 draft contributes zero, and heroes unseen during training have zero draft weight.
 See {doc}`plot` for the timeline.
+
+(win-probability-models)=
+#### Win probability models
+
+Use `boon.models` to manage [deadlock-win-prob releases](https://github.com/pnxenopoulos/deadlock-win-prob/releases).
+The scorer and plot accept a full tag, a short tag without `model/`, or
+a local GLM JSON path. A release tag triggers a download only when needed.
+
+```python
+from boon import Demo, models
+
+print(models.available())  # Published tags on GitHub
+print(models.installed())  # Bundled and verified local models, offline
+
+demo = Demo("match.dem", preload=False)
+scores = demo.win_probability(model="glm-win-oracle/v1.0")
+path = models.get("model/glm-win-oracle/v1.0")
+same_scores = demo.win_probability(model=path)
+```
+
+- `models.get(tag)` returns the primary file as a `pathlib.Path`. Boon checks
+  each download against its GitHub SHA-256 digest and the model manifest.
+  Files live under `~/.boon/models/` using the path after `model/`. Setting
+  `BOON_DATA_DIR` changes the base directory for models and game data.
+- `models.get(tag, force=True)` refreshes a download or repairs a corrupt
+  copy. A failed download leaves the previous installation in place.
+- `models.remove(tag)` removes a downloaded release offline. Both bundled
+  GLMs stay available. The default model needs no model download, though
+  its gameplay features still use the game-data catalog.
+- Invalid identifiers, unsupported GLMs and verification failures raise
+  `models.ModelError`. A local JSON file uses the replay GLM coefficient
+  format and is read directly without downloading a release.
+
+Discovery lists every published tag starting with `model/`, including
+`model/glm-win-oracle/v1.0` and `model/kumo-win/v1.2.0`. Tags such as
+`model-40628470086-1` fall outside this prefix. Boon checks the file format
+when you fetch a release. It scores replay GLMs and downloads Graph and Kumo
+bundles for use with an external scorer.
+Their primary files are `model.pt` and `context.parquet`, respectively.
 
 (time-dead)=
 #### `time_dead()`

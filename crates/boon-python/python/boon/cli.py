@@ -19,12 +19,13 @@ from boon import (
     __version__,
     game_mode_names,
     hero_names,
+    models,
     team_names,
 )
 from boon import data as game_data
 
 app = typer.Typer(
-    help="Boon — inspect Deadlock demos and download versioned catalogs and images.",
+    help="Boon — inspect Deadlock demos and download catalogs, images and models.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -41,6 +42,76 @@ _JSON_OPT = typer.Option(False, "--json", help="Emit JSON instead of text.")
 _LIMIT_OPT = typer.Option(
     20, "--limit", "-n", min=0, help="Max rows to show (0 = all)."
 )
+
+_models = typer.Typer(help="Manage win probability models.", no_args_is_help=True)
+app.add_typer(_models, name="models")
+
+
+def _list_models(*, local: bool, as_json: bool) -> None:
+    try:
+        tags = models.installed() if local else models.available()
+    except models.ModelError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(_json.dumps(tags, indent=2))
+        return
+    for tag in tags:
+        label = (
+            " (bundled, default)"
+            if tag == models.DEFAULT_MODEL
+            else (" (bundled)" if tag in models._BUNDLED else "")
+        )
+        typer.echo(tag + label)
+
+
+@_models.command("list")
+def list_models(as_json: bool = _JSON_OPT) -> None:
+    """List model releases published by deadlock-win-prob."""
+    _list_models(local=False, as_json=as_json)
+
+
+@_models.command("installed")
+def installed_models(as_json: bool = _JSON_OPT) -> None:
+    """List bundled and verified cached models offline."""
+    _list_models(local=True, as_json=as_json)
+
+
+@_models.command("get")
+def get_model(
+    model: str = typer.Argument(..., help="Release tag, e.g. glm-win-oracle/v1.0."),
+    force: bool = typer.Option(False, "--force", help="Refresh a downloaded model."),
+    as_json: bool = _JSON_OPT,
+) -> None:
+    """Fetch and verify a model, then print its local file path."""
+    try:
+        path = models.get(model, force=force)
+    except models.ModelError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        _json.dumps({"model": models._tag(model), "path": str(path)})
+        if as_json
+        else str(path)
+    )
+
+
+@_models.command("remove")
+def remove_model(
+    model: str = typer.Argument(..., help="Release tag of the cached model."),
+    as_json: bool = _JSON_OPT,
+) -> None:
+    """Remove a downloaded model from the cache."""
+    try:
+        path = models.remove(model)
+    except models.ModelError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        _json.dumps({"model": models._tag(model), "removed": True})
+        if as_json
+        else f"Removed {path}"
+    )
 
 
 def _open(path: Path) -> Demo:

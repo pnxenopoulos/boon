@@ -11,6 +11,7 @@ from typing import Literal
 import polars as pl
 
 from . import data as data
+from . import models as models
 from . import stats as stats
 from . import win_prob as win_prob
 from .ability_stats import AbilityStat as AbilityStat
@@ -885,15 +886,15 @@ class Demo:
         *,
         ticks: int | Sequence[int] | None = None,
         every: int | None = None,
-        model: str = win_prob.DEFAULT_MODEL,
+        model: str | Path = win_prob.DEFAULT_MODEL,
     ) -> pl.DataFrame:
         """Estimate in-play win probabilities for both teams in a 6v6 demo.
 
         Args:
             ticks: Exact ticks to score. Omit when using every.
             every: Sample every N recorded ticks. Defaults to 64.
-            model: Defaults to model/glm-win-all/v0.1, which uses boon-data
-                catalogs. Pass model/glm-win/1.0 for the earlier GLM.
+            model: Bundled GLM, release tag, or local GLM JSON file. Other
+                replay GLMs download once. Defaults to model/glm-win-all/v0.1.
 
         Returns:
             A frame with tick, elapsed_seconds, archmother_win_probability,

@@ -5,6 +5,12 @@ In [pull request titles](https://github.com/pnxenopoulos/boon/blob/main/CONTRIBU
 An exclamation mark in a title such as `feat(python)!: rename a column` signals
 a breaking change.
 
+## Unreleased
+
+- Fetch and verify win probability releases with `boon models` and
+  `boon.models`. Scoring and plotting accept replay GLM tags and local
+  JSON files. Both existing GLMs remain bundled.
+
 ## 0.21.0
 
 - Add economy, positioning, combat, lane and permanent pickup statistics to

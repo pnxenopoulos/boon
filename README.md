@@ -91,6 +91,14 @@ boon get --images all
 # Or select groups: --images map --images heroes --images items --images icons
 ```
 
+### Win probability models
+
+Boon bundles the default GLM. Use `boon models list` to see current
+[deadlock-win-prob releases](https://github.com/pnxenopoulos/deadlock-win-prob/releases)
+and `boon models get glm-win-oracle/v1.0` to download a specific model.
+In Python, `demo.win_probability(model="glm-win-oracle/v1.0")` fetches it
+on first use and reuses the verified copy.
+
 ### Plotting
 
 Install `uv add 'boon-deadlock[plot]'` or `pip install 'boon-deadlock[plot]'`.

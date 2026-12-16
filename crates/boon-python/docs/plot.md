@@ -117,7 +117,9 @@ fig.savefig("win-probability.png", dpi=160, bbox_inches="tight")
 ```
 
 The default model is `model/glm-win-all/v0.1`. Boon downloads its game-data
-catalogs on first use if none are installed.
+catalogs on first use if none are installed. Pass
+`model="glm-win-oracle/v1.0"` or a local GLM JSON path to select a
+different model. See {ref}`win-probability-models`.
 The line shows Archmother's estimated chance of winning. Blue shading
 favors Archmother, and gold favors Hidden King. Dashed portions mark
 incomplete player observations. The horizontal axis uses match time when

@@ -915,7 +915,7 @@ def win_probability(
     demo: Demo,
     *,
     every: int = 64,
-    model: str = DEFAULT_MODEL,
+    model: str | Path = DEFAULT_MODEL,
     ax: Axes | None = None,
 ) -> tuple[Figure, Axes]:
     """Plot Archmother's estimated chance of winning a standard 6v6 match.
@@ -923,8 +923,8 @@ def win_probability(
     Args:
         demo: Boon Demo to score.
         every: Tick stride, defaulting to 64.
-        model: Defaults to model/glm-win-all/v0.1, using the same catalogs
-            and feature definitions as Demo.win_probability().
+        model: Bundled GLM, release tag or local GLM JSON file, resolved
+            by Demo.win_probability(). Defaults to model/glm-win-all/v0.1.
         ax: Existing matplotlib Axes, or None to create a figure.
 
     Returns:

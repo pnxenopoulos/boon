@@ -142,6 +142,21 @@ Make sure the file has the correct Deadlock demo format.
 boon verify match.dem
 ```
 
+### Manage win probability models
+
+```bash
+boon models list                            # Published releases
+boon models get glm-win-oracle/v1.0         # Print the verified file path
+boon models installed                       # Offline, includes bundled GLMs
+boon models get glm-win-oracle/v1.0 --force # Refresh a download
+boon models remove glm-win-oracle/v1.0      # Delete the cached release
+```
+
+`boon models list` includes every published release tagged `model/*`.
+Each command accepts `--json`. Full release tags such as
+`model/glm-win-oracle/v1.0` also work. The default GLM is bundled with Boon.
+See {ref}`win-probability-models` for cache locations and Python examples.
+
 <a id="get-versions-and-remove"></a>
 
 ### Manage local game data with the Boon CLI

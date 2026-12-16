@@ -7,27 +7,21 @@ https://github.com/pnxenopoulos/deadlock-win-prob/releases
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
-from functools import cache
-from importlib.resources import files
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import polars as pl
 
+from boon import models
 from boon._selection import select_ticks
 from boon._win_prob_features import replay_stats
+from boon.models._glm import EXTRA_FEATURES
 
 if TYPE_CHECKING:
     from boon import Demo
 
-_ALL_MODEL = "model/glm-win-all/v0.1"
-_LEGACY_MODEL = "model/glm-win/1.0"
-DEFAULT_MODEL = _ALL_MODEL
-_ARTIFACTS = {
-    _ALL_MODEL: "glm-win-all-v0.1.json",
-    _LEGACY_MODEL: "glm-win-1.0.json",
-}
+DEFAULT_MODEL = models.DEFAULT_MODEL
 _KING, _ARCHMOTHER = 2, 3
 _STRUCTURES = ("walker", "barracks", "shrine")
 _SCHEMA = {
@@ -37,12 +31,6 @@ _SCHEMA = {
     "hidden_king_win_probability": pl.Float64,
     "players_complete": pl.Boolean,
 }
-
-
-@cache
-def _parameters(model: str = DEFAULT_MODEL) -> dict:
-    artifact = files("boon").joinpath("models", _ARTIFACTS[model])
-    return json.loads(artifact.read_bytes())
 
 
 def _draft(picks: pl.DataFrame, weights: dict[str, float]) -> float:
@@ -179,12 +167,15 @@ def _predict(
             diff = pl.col(name).cast(pl.Float64) - pl.col(f"{name}_king").cast(
                 pl.Float64
             )
-            if name in ("net_worth_10k", "living_heroes"):
+            if params["varying"] and name in ("net_worth_10k", "living_heroes"):
                 weight = (1 - late) * weights[f"{name}_early"] + late * weights[
                     f"{name}_late"
                 ]
-            else:
+            elif name in weights:
                 weight = weights[name]
+            else:
+                # A release may use a subset of the optional replay features.
+                continue
             logit += diff.fill_nan(0.0).fill_null(0.0) * weight
     return (
         states.select(
@@ -209,7 +200,7 @@ def win_probability(
     *,
     ticks: int | Sequence[int] | None = None,
     every: int | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | Path = DEFAULT_MODEL,
 ) -> pl.DataFrame:
     """Estimate both teams' chances of winning from the state at each tick.
 
@@ -217,9 +208,9 @@ def win_probability(
         demo: A standard 6v6 replay.
         ticks: Exact ticks to score, instead of a regular stride.
         every: Tick stride from the recording start. Defaults to 64.
-        model: Defaults to model/glm-win-all/v0.1. Its pickup and modifier
-            features use boon-data catalogs, downloaded if absent. The earlier
-            model/glm-win/1.0 remains available without catalogs.
+        model: A bundled GLM, replay GLM release tag or local JSON file.
+            Other releases download on first use. The default bundled
+            model/glm-win-all/v0.1 uses boon-data catalogs for replay features.
 
     Returns:
         A frame sorted by tick with active recording seconds and complementary
@@ -229,14 +220,6 @@ def win_probability(
     Raises:
         ValueError: The game mode, model, or tick selection is unsupported.
     """
-    if model in ("model/glm-win/v1.0", "glm-win/1.0", "glm-win/v1.0"):
-        model = _LEGACY_MODEL
-    elif model in ("glm-win-all/v0.1", "glm-win-all/0.1", "model/glm-win-all/0.1"):
-        model = _ALL_MODEL
-    if model not in _ARTIFACTS:
-        raise ValueError(
-            f"Unknown win probability model {model!r}. Use {DEFAULT_MODEL!r}."
-        )
     if demo.game_mode != 1:
         raise ValueError("Win probability requires a standard 6v6 demo.")
     if every is not None and (type(every) is not int or not 0 < every < 2**31):
@@ -251,8 +234,8 @@ def win_probability(
             selected = [t for t in selected if t < end]
         if not selected:
             return pl.DataFrame(schema=_SCHEMA)
-    params = _parameters(model)
-    expanded = model == _ALL_MODEL
+    params = models._parameters(model)
+    expanded = not EXTRA_FEATURES.isdisjoint(params["coefficients"])
     datasets = ["player_ticks", "world_ticks"]
     if expanded:
         datasets.extend(["ziplines", "troopers"])

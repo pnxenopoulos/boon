@@ -72,6 +72,10 @@ print(Demo.available_datasets())
 Scoring and plotting default to [`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1).
 Boon uses installed game-data catalogs or downloads them on first use.
 Pass `model="model/glm-win/1.0"` for the earlier catalog-free GLM.
+Use `demo.win_probability(model="glm-win-oracle/v1.0")` for another release.
+Boon downloads it once and verifies its checksums. See the
+[model API](https://boon.readthedocs.io/en/latest/api.html#win-probability-models)
+to list models, manage the cache or score a local JSON file.
 
 Player snapshots include current `upgrade_ids` and an optional recorded
 `boon_count`. Objectives include `entity_serial` to distinguish reuse of an
@@ -91,6 +95,8 @@ boon players match.dem                 # roster, with hero names resolved
 boon show match.dem kills --limit 20   # any dataset as a table (or --json)
 boon summary match.dem                 # post-match summary
 boon stats match.dem -m kill-participation
+boon models list
+boon models get glm-win-oracle/v1.0
 ```
 
 Run `boon --help` for all commands. See the [CLI documentation](https://boon.readthedocs.io/en/latest/cli.html).

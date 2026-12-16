@@ -322,7 +322,7 @@ def test_team_swap_complements_scores():
         {"every": True},
         {"ticks": -1},
         {"ticks": [1], "every": 1},
-        {"model": "model/glm-win/9.0"},
+        {"model": "model/glm-win/.."},
     ],
 )
 def test_invalid_request(args):
