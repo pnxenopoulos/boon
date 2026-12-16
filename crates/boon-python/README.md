@@ -69,6 +69,10 @@ print(demo.win_probability(every=64).head())  # Standard 6v6 matches
 print(Demo.available_datasets())
 ```
 
+Scoring and plotting default to [`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1).
+Boon uses installed game-data catalogs or downloads them on first use.
+Pass `model="model/glm-win/1.0"` for the earlier catalog-free GLM.
+
 Player snapshots include current `upgrade_ids` and an optional recorded
 `boon_count`. Objectives include `entity_serial` to distinguish reuse of an
 entity index. See the [API reference](https://boon.readthedocs.io/en/latest/api.html)
@@ -122,6 +126,7 @@ in that release. See the [plotting guide](https://boon.readthedocs.io/en/latest/
 - 27 built-in datasets covering players, combat, economy, objectives, and map state
 - Access to match metadata, player info, entity state, game events, and post-match summaries
 - Dataset results use [Polars](https://pola.rs) DataFrames
+- [Player and lane statistics](https://boon.readthedocs.io/en/latest/api.html#player-metrics) cover economy, positioning, combat, lane totals and permanent pickups
 - Bundled `boon` command-line tool for quick demo inspection
 
 Use `calculate_hero_stats()`, `calculate_ability_stats()`, `player_states()`, and `imbues()` with a matching boon-data client version.

@@ -5891,8 +5891,6 @@ pub struct CsvcMsgCreateStringTable {
     pub flags: ::core::option::Option<i32>,
     #[prost(bytes = "vec", optional, tag = "7")]
     pub string_data: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
-    #[prost(int32, optional, tag = "8")]
-    pub uncompressed_size: ::core::option::Option<i32>,
     #[prost(bool, optional, tag = "9")]
     pub data_compressed: ::core::option::Option<bool>,
     #[prost(bool, optional, tag = "10")]
@@ -7098,6 +7096,14 @@ pub mod cso_citadel_hideout_lobby {
         pub hideout_holiday_award_2025: ::core::option::Option<bool>,
         #[prost(uint32, optional, tag = "33")]
         pub ranked_season_1_season_rank: ::core::option::Option<u32>,
+        #[prost(uint32, optional, tag = "34")]
+        pub hideout_xmas_2026_present1: ::core::option::Option<u32>,
+        #[prost(uint32, optional, tag = "35")]
+        pub hideout_xmas_2026_present2: ::core::option::Option<u32>,
+        #[prost(uint32, optional, tag = "36")]
+        pub hideout_xmas_2026_present3: ::core::option::Option<u32>,
+        #[prost(uint32, optional, tag = "37")]
+        pub hideout_xmas_2026_naughty: ::core::option::Option<u32>,
     }
     #[derive(serde::Serialize, serde::Deserialize)]
     #[derive(
@@ -7424,6 +7430,8 @@ pub mod cso_citadel_party {
         pub duplicate_heroes_enabled: ::core::option::Option<bool>,
         #[prost(uint32, optional, tag = "10")]
         pub corrupted_item_shop_spawn_minutes: ::core::option::Option<u32>,
+        #[prost(bool, optional, tag = "11")]
+        pub christmas_broker_disabled: ::core::option::Option<bool>,
     }
     #[derive(serde::Serialize, serde::Deserialize)]
     #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -10457,6 +10465,9 @@ pub struct CCitadelClientMsgHeroReleaseVote {
     pub voted_hero_id: ::core::option::Option<u32>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CCitadelClientMsgHideoutViewingExit {}
+#[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum ECitadelClientMessages {
@@ -10487,6 +10498,7 @@ pub enum ECitadelClientMessages {
     CitadelCmHideoutInteract = 1027,
     CitadelCmHeroReleaseVote = 1028,
     CitadelCmMapTargetingCursor = 1029,
+    CitadelCmHideoutViewingExit = 1034,
 }
 impl ECitadelClientMessages {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -10528,6 +10540,7 @@ impl ECitadelClientMessages {
             Self::CitadelCmHideoutInteract => "CITADEL_CM_HideoutInteract",
             Self::CitadelCmHeroReleaseVote => "CITADEL_CM_HeroReleaseVote",
             Self::CitadelCmMapTargetingCursor => "CITADEL_CM_MapTargetingCursor",
+            Self::CitadelCmHideoutViewingExit => "CITADEL_CM_HideoutViewingExit",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -10570,6 +10583,7 @@ impl ECitadelClientMessages {
             "CITADEL_CM_HideoutInteract" => Some(Self::CitadelCmHideoutInteract),
             "CITADEL_CM_HeroReleaseVote" => Some(Self::CitadelCmHeroReleaseVote),
             "CITADEL_CM_MapTargetingCursor" => Some(Self::CitadelCmMapTargetingCursor),
+            "CITADEL_CM_HideoutViewingExit" => Some(Self::CitadelCmHideoutViewingExit),
             _ => None,
         }
     }
@@ -11295,8 +11309,6 @@ pub struct CsoGameAccountClient {
     pub priority_tokens: ::core::option::Option<u32>,
     #[prost(uint32, optional, tag = "16")]
     pub priority_token_progress: ::core::option::Option<u32>,
-    #[prost(uint32, optional, tag = "17")]
-    pub priority_tokens_earned: ::core::option::Option<u32>,
     #[prost(uint32, optional, tag = "18")]
     pub brawl_wins: ::core::option::Option<u32>,
     #[prost(uint32, optional, tag = "19")]
@@ -12558,6 +12570,7 @@ pub mod c_msg_client_to_gc_party_action {
         KESetCorruptedItemShopSpawnTime = 26,
         KESetActiveCabal = 27,
         KESetCabalMmTier = 28,
+        KESetChristmasBrokerDisabled = 29,
     }
     impl EAction {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -12592,6 +12605,7 @@ pub mod c_msg_client_to_gc_party_action {
                 }
                 Self::KESetActiveCabal => "k_eSetActiveCabal",
                 Self::KESetCabalMmTier => "k_eSetCabalMMTier",
+                Self::KESetChristmasBrokerDisabled => "k_eSetChristmasBrokerDisabled",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -12623,6 +12637,9 @@ pub mod c_msg_client_to_gc_party_action {
                 }
                 "k_eSetActiveCabal" => Some(Self::KESetActiveCabal),
                 "k_eSetCabalMMTier" => Some(Self::KESetCabalMmTier),
+                "k_eSetChristmasBrokerDisabled" => {
+                    Some(Self::KESetChristmasBrokerDisabled)
+                }
                 _ => None,
             }
         }
@@ -14111,6 +14128,7 @@ pub mod c_msg_client_to_gc_dev_action {
         KEExonerateAccount = 12,
         KERequireAccountInMm = 13,
         KEResetAccountSurvey = 14,
+        KEModifyAccountStat = 15,
     }
     impl EAction {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -14132,6 +14150,7 @@ pub mod c_msg_client_to_gc_dev_action {
                 Self::KEExonerateAccount => "k_eExonerateAccount",
                 Self::KERequireAccountInMm => "k_eRequireAccountInMM",
                 Self::KEResetAccountSurvey => "k_eResetAccountSurvey",
+                Self::KEModifyAccountStat => "k_eModifyAccountStat",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -14150,6 +14169,7 @@ pub mod c_msg_client_to_gc_dev_action {
                 "k_eExonerateAccount" => Some(Self::KEExonerateAccount),
                 "k_eRequireAccountInMM" => Some(Self::KERequireAccountInMm),
                 "k_eResetAccountSurvey" => Some(Self::KEResetAccountSurvey),
+                "k_eModifyAccountStat" => Some(Self::KEModifyAccountStat),
                 _ => None,
             }
         }
@@ -19467,6 +19487,8 @@ pub struct CsoCitadelServerStaticLobby {
     pub server_cabal_info: ::prost::alloc::vec::Vec<CServerCabalInfo>,
     #[prost(uint32, optional, tag = "34")]
     pub corrupted_item_shop_spawn_minutes: ::core::option::Option<u32>,
+    #[prost(bool, optional, tag = "35")]
+    pub christmas_broker_disabled: ::core::option::Option<bool>,
 }
 /// Nested message and enum types in `CSOCitadelServerStaticLobby`.
 pub mod cso_citadel_server_static_lobby {
@@ -24184,7 +24206,9 @@ pub enum CitadelMusicMsgType {
     KEMusicQueueKothAnnounce = 2,
     KEMusicQueueRejuvDrop = 3,
     KEMusicQueueCorruptedItemShopAnnounce = 4,
+    KEMusicQueueNyeCelebration = 5,
     KEMusicQueueRejuvDrop6s = 6,
+    KEMusicQueueRejuvDrop5s = 7,
 }
 impl CitadelMusicMsgType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -24200,7 +24224,9 @@ impl CitadelMusicMsgType {
             Self::KEMusicQueueCorruptedItemShopAnnounce => {
                 "k_EMusicQueue_CorruptedItemShopAnnounce"
             }
+            Self::KEMusicQueueNyeCelebration => "k_EMusicQueue_NyeCelebration",
             Self::KEMusicQueueRejuvDrop6s => "k_EMusicQueue_RejuvDrop6s",
+            Self::KEMusicQueueRejuvDrop5s => "k_EMusicQueue_RejuvDrop5s",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -24213,7 +24239,9 @@ impl CitadelMusicMsgType {
             "k_EMusicQueue_CorruptedItemShopAnnounce" => {
                 Some(Self::KEMusicQueueCorruptedItemShopAnnounce)
             }
+            "k_EMusicQueue_NyeCelebration" => Some(Self::KEMusicQueueNyeCelebration),
             "k_EMusicQueue_RejuvDrop6s" => Some(Self::KEMusicQueueRejuvDrop6s),
+            "k_EMusicQueue_RejuvDrop5s" => Some(Self::KEMusicQueueRejuvDrop5s),
             _ => None,
         }
     }

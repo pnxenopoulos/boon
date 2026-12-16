@@ -26,9 +26,9 @@ impl Demo {
     ///     InvalidDemoError: Requested replay state cannot be decoded.
     ///
     /// Notes:
-    ///     Compatible events share filtered passes. Player/world/trooper snapshots
-    ///     use parallel segments. Zipline tables share their own cached serial
-    ///     history. Previously loaded frames are reused.
+    ///     Compatible events and world ticks can share a replay pass. Player
+    ///     and trooper snapshots use parallel segments. Zipline tables share
+    ///     a cached history. Previously loaded frames are reused.
     ///
     /// Examples:
     ///     >>> from boon import Demo
@@ -83,11 +83,20 @@ impl Demo {
         }
 
         let mut take_snapshot = |dataset: Dataset| std::mem::take(&mut pending[dataset as usize]);
-        let snapshots = SnapWants {
+        let mut snapshots = SnapWants {
             player_ticks: take_snapshot(Dataset::PlayerTicks),
             world_ticks: take_snapshot(Dataset::WorldTicks),
             troopers: take_snapshot(Dataset::Troopers),
         };
+        // If world state is the only missing snapshot, collect it in the
+        // pending serial pass. Otherwise keep the parallel snapshot group.
+        let load_world = snapshots.world_ticks
+            && !snapshots.player_ticks
+            && !snapshots.troopers
+            && pending.contains(&true);
+        if load_world {
+            snapshots.world_ticks = false;
+        }
         let needs = |dataset: Dataset| pending[dataset as usize];
         let load_abilities = needs(Dataset::Abilities);
         let load_kills = needs(Dataset::Kills);
@@ -125,19 +134,18 @@ impl Demo {
             HashMap::new()
         };
 
-        let modifier_types = if load_stat_modifier_events {
-            let directory: PathBuf = py
-                .import("boon.data")?
-                .getattr("update")?
-                .call0()?
-                .extract()?;
-            Some(
-                boon_parser::StatModifierTypes::from_directory(&directory)
-                    .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?,
-            )
-        } else {
-            None
-        };
+        // Stat gains, active modifiers and urn events must use the same
+        // verified catalog. Resolve it once, including for offline scoring.
+        let catalog_dir = (load_stat_modifier_events || load_active_modifiers || load_urn)
+            .then(|| boon_parser::data::catalog_dir(None))
+            .transpose()
+            .map_err(|error| InvalidDemoError::new_err(error.to_string()))?;
+        let modifier_types = catalog_dir
+            .as_deref()
+            .filter(|_| load_stat_modifier_events)
+            .map(boon_parser::StatModifierTypes::from_directory)
+            .transpose()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
 
         if snapshots.any() {
             py.detach(|| self.ensure_snapshots(snapshots))?;
@@ -184,7 +192,9 @@ impl Demo {
             event_types.insert(Msg::KEUserMsgStreetBrawlScoring as u32);
         }
 
-        let scan_match_events = !event_types.is_empty() && !self.always_events_scanned;
+        // The serial entity pass already visits every packet. Retain the two
+        // small match messages even for entity-only requests like objectives.
+        let scan_match_events = !self.always_events_scanned;
         if scan_match_events {
             event_types.insert(Msg::KEUserMsgGameOver as u32);
             event_types.insert(Msg::KEUserMsgBannedHeroes as u32);
@@ -228,7 +238,8 @@ impl Demo {
         if track_melee {
             class_names.push(MELEE_CLASS);
         }
-        if load_street_brawl_ticks || load_rift || read_modifiers {
+        let needs_rules = load_street_brawl_ticks || load_rift || read_modifiers;
+        if load_world || needs_rules {
             class_names.push("CCitadelGameRulesProxy");
         }
         if load_abilities
@@ -286,6 +297,9 @@ impl Demo {
         // Lifetime and urn readers need additional pawn/ability state. Keep full
         // fields for those mixed requests until their dependencies are audited.
         let mut properties: Vec<(&str, &[&str])> = Vec::new();
+        if load_world && !needs_rules {
+            properties.push(("CCitadelGameRulesProxy", &WkKeys::PATHS));
+        }
         if !load_active_modifiers && !load_urn {
             if load_abilities
                 || load_kills
@@ -329,6 +343,15 @@ impl Demo {
         let mut entity_to_hero: HashMap<i32, i64> = HashMap::new();
         let mut entity_to_hero_built = false;
         let mut found_game_over: Option<(i32, i32)> = None;
+        let mut world = WtCols::default();
+        let mut world_keys = WkKeys::default();
+        // Modifier and game-rule histories already decode the pause flag.
+        // For clock-only consumers retain just the paused tick numbers.
+        let mut pauses = (needs_rules
+            && !load_world
+            && self.paused_ticks.is_none()
+            && self.cached_datasets[Dataset::WorldTicks].is_none())
+        .then(Vec::new);
         let mut found_banned_heroes: Vec<u32> = Vec::new();
 
         let mut flex_slots_cols = columns::FlexSlots::default();
@@ -406,10 +429,11 @@ impl Demo {
             stacks: i32,
         }
         let mut am_prev: HashMap<u32, CachedMod> = HashMap::new();
-        let (mut am_state, mut urn_state) = if load_active_modifiers || load_urn {
-            let directory = boon_parser::data::catalog_dir(None)
-                .map_err(|error| InvalidDemoError::new_err(error.to_string()))?;
-            let catalog = boon_parser::hero_stats::StatCatalog::from_directory(&directory)
+        let (mut am_state, mut urn_state) = if let Some(directory) = catalog_dir
+            .as_deref()
+            .filter(|_| load_active_modifiers || load_urn)
+        {
+            let catalog = boon_parser::hero_stats::StatCatalog::from_directory(directory)
                 .map_err(|error| InvalidDemoError::new_err(error.to_string()))?;
             let urn = if load_urn {
                 Some(
@@ -578,6 +602,9 @@ impl Demo {
                 }
 
                 if !keys_resolved {
+                    if load_world || pauses.is_some() {
+                        world_keys = WkKeys::resolve($ctx);
+                    }
                     if load_abilities || load_kills || load_damage || load_sinners_sacrifice || read_modifiers || load_ability_ticks || track_melee {
                         if let Some(s) = $ctx.serializers().get("CCitadelPlayerPawn") {
                             pk_hero_id = s.resolve_field_key(PAWN_HERO_PROPERTIES[0]);
@@ -800,6 +827,14 @@ impl Demo {
                         modifier_clock = boon_parser::ModifierClock::resolve($ctx);
                     }
                     keys_resolved = true;
+                }
+
+                if load_world {
+                    world.collect_tick($ctx, &world_keys);
+                } else if let Some(pauses) = &mut pauses
+                    && world_keys.rules($ctx).is_some_and(|rules| rules.get_bool(world_keys.is_paused))
+                {
+                    pauses.push($ctx.tick());
                 }
 
                 // ── Collect street_brawl_ticks ──
@@ -1734,6 +1769,13 @@ impl Demo {
                     "Failed to decode Damage event: {error}"
                 )));
             }
+        }
+
+        if load_world {
+            self.cached_datasets[Dataset::WorldTicks] = Some(world.into_dataframe()?);
+        }
+        if let Some(pauses) = pauses {
+            self.paused_ticks = Some(pauses);
         }
 
         // ── Store always-scanned events if found during events pass ──

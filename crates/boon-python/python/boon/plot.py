@@ -923,7 +923,8 @@ def win_probability(
     Args:
         demo: Boon Demo to score.
         every: Tick stride, defaulting to 64.
-        model: Bundled model release.
+        model: Defaults to model/glm-win-all/v0.1, using the same catalogs
+            and feature definitions as Demo.win_probability().
         ax: Existing matplotlib Axes, or None to create a figure.
 
     Returns:

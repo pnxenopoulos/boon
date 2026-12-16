@@ -88,6 +88,7 @@ pub mod replay_inputs;
 pub mod rift;
 pub mod rulesets;
 pub mod stat_modifiers;
+pub mod stats;
 pub mod teams;
 pub mod urn;
 pub mod ziplines;

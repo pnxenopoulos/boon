@@ -8,6 +8,8 @@ uv run --no-sync python benchmarks/bench_parse.py \
 ```
 
 Replace `match.dem` with a local replay. Use the same file for each comparison.
+Keep measurements and experiment notes in the ignored `target/benchmarks/`
+directory at the repository root.
 
 Use three layers to decide where to optimize:
 
@@ -19,11 +21,7 @@ Use three layers to decide where to optimize:
 
 The sibling pbdems2 benchmark suite covers bit readers, field paths, serializers
 and entity decoding. Profile an expensive Boon workload before choosing which
-of those microbenchmarks to optimize. See [RESULTS.md](RESULTS.md) for a measured
-Boon baseline and its limits, and [SNAPSHOT_RESULTS.md](SNAPSHOT_RESULTS.md) for
-the snapshot allocation and preload comparison. See
-[PROPERTY_FILTER_RESULTS.md](PROPERTY_FILTER_RESULTS.md) for measurements of
-player states, enemy minimap history, and player and world snapshots.
+of those microbenchmarks to optimize.
 
 ## Build and measure the Python API
 
@@ -81,11 +79,25 @@ uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
   --case minimap/single --case minimap/sampled \
   --output ../../target/benchmarks/minimap.json
 
+# Compare initial, repeated and cached windows, modifier tracking and a combined load.
+uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
+  --case snapshot/window --case snapshot/warm_window --case snapshot/cached_window \
+  --case dataset/active_modifiers --case load/objectives_world \
+  --output ../../target/benchmarks/parser.json
+
 # Player states and mixed snapshots for in-play win probability.
 uv run --no-sync python benchmarks/bench_parse.py --demo ../../match.dem \
   --case states/sampled --case snapshot/mixed \
   --output ../../target/benchmarks/state.json
 ```
+
+The `snapshot/early`, `snapshot/single` and `snapshot/late` cases query one
+tick at 10%, 50% and 90% of the replay on a fresh demo. All three window cases
+select the same 65 ticks. `snapshot/window` starts with a fresh demo.
+`snapshot/warm_window` first reads the opening tick of the window, so the timed
+query extends the cached barrier history by up to 64 ticks.
+`snapshot/cached_window` loads the complete player table first. Setup runs outside
+the timer. Install a local catalog for `dataset/active_modifiers` and `dataset/urn`.
 
 `states/sampled` uses the newest verified local catalog, which must provide
 modifier states. A separate parser selects recorded world ticks every 64 ticks

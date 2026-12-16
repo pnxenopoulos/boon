@@ -416,22 +416,43 @@ pub(super) const BARRIER_TRACKER_MODIFIER_ID: u32 = 4_267_845_006; // modifier_b
 #[derive(Default)]
 pub(super) struct BarrierTimeline {
     values: HashMap<u32, Vec<(i32, f32)>>,
+    serials: HashMap<u32, u32>,
+    cursor: Option<boon_parser::demo::ModifierCursor>,
 }
 
 impl BarrierTimeline {
-    pub(super) fn build(parser: &boon_parser::Parser) -> boon_parser::Result<Self> {
-        let mut timeline = Self::default();
-        let mut serials = HashMap::new();
-        parser.visit_modifier_changes(|tick, change| timeline.apply(tick, change, &mut serials))?;
-        Ok(timeline)
+    pub(super) fn covers(&self, tick: i32) -> bool {
+        self.cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.covers(tick))
     }
 
-    pub(super) fn apply(
+    pub(super) fn extend_through(
         &mut self,
+        parser: &boon_parser::Parser,
         tick: i32,
-        change: boon_parser::ModifierChange,
-        serials: &mut HashMap<u32, u32>,
-    ) {
+    ) -> boon_parser::Result<()> {
+        if self.covers(tick) {
+            return Ok(());
+        }
+        let cursor =
+            parser.visit_modifier_changes_through(self.cursor.take(), tick, |at, change| {
+                self.apply(at, change);
+            });
+        match cursor {
+            Ok(cursor) => {
+                self.cursor = Some(cursor);
+                Ok(())
+            }
+            Err(error) => {
+                // A retry must never append to a partially applied packet stream.
+                *self = Self::default();
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn apply(&mut self, tick: i32, change: boon_parser::ModifierChange) {
         let entry = &change.entry;
         let parent = entry
             .parent
@@ -440,20 +461,21 @@ impl BarrierTimeline {
             || entry.modifier_subclass != Some(BARRIER_TRACKER_MODIFIER_ID)
             || parent.is_none()
         {
-            if let Some(parent) = serials.remove(&change.serial) {
+            if let Some(parent) = self.serials.remove(&change.serial) {
                 self.record(tick, parent, 0.0);
             }
             return;
         }
         let parent = parent.expect("validated tracker parent");
-        if let Some(old_parent) = serials.insert(change.serial, parent)
+        if let Some(old_parent) = self.serials.insert(change.serial, parent)
             && old_parent != parent
         {
             self.record(tick, old_parent, 0.0);
         }
         // One pool tracker per pawn. A late removal of a replaced serial must
         // not erase the new tracker's value. Keep one active tracker per pawn.
-        serials.retain(|&serial, owner| serial == change.serial || *owner != parent);
+        self.serials
+            .retain(|&serial, owner| serial == change.serial || *owner != parent);
         let remaining = entry
             .float2
             .filter(|value| value.is_finite())
@@ -725,6 +747,15 @@ pub(super) struct WkKeys {
 }
 
 impl WkKeys {
+    pub(super) fn rules<'a>(
+        &self,
+        ctx: &'a boon_parser::Context,
+    ) -> Option<&'a boon_parser::Entity> {
+        ctx.entities()
+            .iter()
+            .find_map(|(_, e)| (e.class_name.as_ref() == "CCitadelGameRulesProxy").then_some(e))
+    }
+
     pub(super) const PATHS: [&str; 2] = [
         "m_pGameRules.m_bGamePaused",
         "m_pGameRules.m_tNextMidBossSpawnTime",
@@ -751,11 +782,7 @@ pub(super) struct WtCols {
 
 impl WtCols {
     pub(super) fn collect_tick(&mut self, ctx: &boon_parser::Context, k: &WkKeys) {
-        if let Some((_, e)) = ctx
-            .entities()
-            .iter()
-            .find(|(_, e)| e.class_name.as_ref() == "CCitadelGameRulesProxy")
-        {
+        if let Some(e) = k.rules(ctx) {
             self.tick.push(ctx.tick());
             self.is_paused.push(e.get_bool(k.is_paused));
             self.next_midboss.push(e.get_f32(k.next_midboss));
@@ -1006,6 +1033,112 @@ pub(super) enum TickPredicate {
 }
 
 impl TickPredicate {
+    /// The requested interval, including any explicit window around a tick set.
+    pub(super) fn bounds(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::All => Some((i32::MIN, i32::MAX)),
+            Self::Window { start, end } => (start <= end).then_some((*start, *end)),
+            Self::Set { ticks, start, end } => {
+                let mut selected = ticks.iter().copied().filter(|t| t >= start && t <= end);
+                let first = selected.next()?;
+                Some(selected.fold((first, first), |(lo, hi), t| (lo.min(t), hi.max(t))))
+            }
+        }
+    }
+
+    /// Full snapshot frames are appended in tick order, including across chunks.
+    /// Slice windows without copying wide player/inventory columns.
+    pub(super) fn select(&self, frame: &DataFrame) -> PyResult<DataFrame> {
+        let Some((first, last)) = self.bounds() else {
+            return Ok(frame.slice(0, 0));
+        };
+        let ticks = frame
+            .column("tick")
+            .and_then(|col| col.i32())
+            .map_err(to_py_err_frame)?;
+        let lower_bound = |tick: i32, inclusive: bool| {
+            let (mut lo, mut hi) = (0, ticks.len());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let value = ticks.get(mid).expect("snapshot ticks are non-null");
+                if value < tick || (inclusive && value == tick) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        let start = lower_bound(first, false);
+        let len = lower_bound(last, true) - start;
+        let slice = frame.slice(start as i64, len);
+        if !matches!(self, Self::Set { .. }) || first == last || len == 0 {
+            return Ok(slice);
+        }
+        // Check the tick set once per tick, not once per player or trooper.
+        let mut previous = None;
+        let mut keep = false;
+        let mask = BooleanChunked::from_iter_values(
+            PlSmallStr::EMPTY,
+            ticks.slice(start as i64, len).into_no_null_iter().map(|t| {
+                if previous != Some(t) {
+                    previous = Some(t);
+                    keep = self.matches(t);
+                }
+                keep
+            }),
+        );
+        slice.filter(&mask).map_err(to_py_err_frame)
+    }
+
+    /// Only player and world queries may restart at arbitrary full packets.
+    /// Troopers need their own verified restart strategy. Segment ends are exclusive.
+    pub(super) fn ranges(
+        &self,
+        offsets: &[(usize, i32)],
+        segments: usize,
+    ) -> Vec<(Option<usize>, i32)> {
+        let Some((first, last)) = self.bounds() else {
+            return Vec::new();
+        };
+        let restart = |t| offsets.partition_point(|&(_, tick)| tick <= t);
+        let offset = |index: usize| index.checked_sub(1).map(|i| offsets[i].0);
+        // Group sparse requests by keyframe and avoid decoding the gaps.
+        if let Self::Set { ticks, .. } = self
+            && ticks.len() <= offsets.len()
+        {
+            let mut selected: Vec<_> = ticks
+                .iter()
+                .copied()
+                .filter(|&tick| first <= tick && tick <= last)
+                .collect();
+            selected.sort_unstable();
+            return selected
+                .chunk_by(|&a, &b| restart(a) == restart(b))
+                .map(|group| {
+                    (
+                        offset(restart(group[0])),
+                        group[group.len() - 1].saturating_add(1),
+                    )
+                })
+                .collect();
+        }
+        // Keep the normal segment boundaries inside wider requests.
+        let mut ranges = segment_ranges(offsets, segments);
+        let stop = last.saturating_add(1);
+        let mut start_tick = i32::MIN;
+        ranges.retain_mut(|(start, end)| {
+            let overlaps = *end > first && start_tick <= last;
+            if overlaps && start_tick < first {
+                *start = offset(restart(first));
+            }
+            start_tick = *end;
+            *end = (*end).min(stop);
+            overlaps
+        });
+        ranges
+    }
+
     /// Only trade a decode worker for a concurrent barrier scan when the
     /// requested rows cover at most one eighth of the match. The estimate
     /// affects scheduling only, never which ticks are read.
@@ -1030,10 +1163,40 @@ impl TickPredicate {
     }
 }
 
+fn to_py_err_frame(error: PolarsError) -> PyErr {
+    InvalidDemoError::new_err(format!("Failed to select cached snapshot rows: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PtKeys;
+    use super::{PtKeys, TickPredicate};
     use boon_parser::{ENTITY_HANDLE_INDEX_MASK, Entity, EntityContainer, FieldValue};
+
+    #[test]
+    fn windows_restart_before_the_first_tick_and_include_the_last_tick() {
+        let offsets = [(100, 10), (200, 20), (300, 30), (400, 40)];
+        let ranges = |start, end| TickPredicate::Window { start, end }.ranges(&offsets, 2);
+        assert_eq!(ranges(1, 9), [(None, 10)]);
+        assert_eq!(ranges(25, 30), [(Some(200), 30), (Some(300), 31)]);
+        assert_eq!(ranges(30, 30), [(Some(300), 31)]);
+        assert_eq!(ranges(41, i32::MAX), [(Some(400), i32::MAX)]);
+        assert!(ranges(40, 39).is_empty());
+    }
+
+    #[test]
+    fn sparse_ticks_share_restarts_and_skip_unrequested_packets() {
+        let offsets = [(10, 100), (20, 200), (30, 300), (40, 400), (50, 500)];
+        let selected = TickPredicate::Set {
+            ticks: [9, 107, 102, 402, 599].into(),
+            start: 10,
+            end: 500,
+        };
+        assert_eq!(
+            selected.ranges(&offsets, 1),
+            [(Some(10), 108), (Some(40), 403)]
+        );
+        assert_eq!(selected.ranges(&[], 1), [(None, 403)]);
+    }
 
     #[test]
     fn prefer_hero_pawn_and_fall_back_only_to_a_valid_player_pawn() {

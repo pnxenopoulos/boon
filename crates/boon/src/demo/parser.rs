@@ -14,7 +14,7 @@ use super::adapter::CitadelAdapter;
 use super::command::{self, CmdHeader, dem, ge, svc};
 
 mod playback;
-pub use playback::ReplayQuery;
+pub use playback::{ModifierCursor, ReplayQuery};
 
 use boon_proto::proto::{
     CDemoFileHeader, CDemoFileInfo, CDemoFullPacket, CDemoPacket, CMsgSource1LegacyGameEvent,

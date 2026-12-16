@@ -1,8 +1,8 @@
 """In-play win probability for standard 6v6 Deadlock replays.
 
-The bundled coefficients and feature definitions come from
-https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model%2Fglm-win%2F1.0
-(MIT, Copyright 2026 Peter Xenopoulos). The model predicts Archmother wins.
+The bundled models predict Archmother wins. Coefficients and features come from
+https://github.com/pnxenopoulos/deadlock-win-prob/releases
+(MIT, Copyright 2026 Peter Xenopoulos).
 """
 
 from __future__ import annotations
@@ -16,11 +16,18 @@ from typing import TYPE_CHECKING, cast
 import polars as pl
 
 from boon._selection import select_ticks
+from boon._win_prob_features import replay_stats
 
 if TYPE_CHECKING:
     from boon import Demo
 
-DEFAULT_MODEL = "model/glm-win/1.0"
+_ALL_MODEL = "model/glm-win-all/v0.1"
+_LEGACY_MODEL = "model/glm-win/1.0"
+DEFAULT_MODEL = _ALL_MODEL
+_ARTIFACTS = {
+    _ALL_MODEL: "glm-win-all-v0.1.json",
+    _LEGACY_MODEL: "glm-win-1.0.json",
+}
 _KING, _ARCHMOTHER = 2, 3
 _STRUCTURES = ("walker", "barracks", "shrine")
 _SCHEMA = {
@@ -33,8 +40,8 @@ _SCHEMA = {
 
 
 @cache
-def _parameters() -> dict:
-    artifact = files("boon").joinpath("models", "glm-win-1.0.json")
+def _parameters(model: str = DEFAULT_MODEL) -> dict:
+    artifact = files("boon").joinpath("models", _ARTIFACTS[model])
     return json.loads(artifact.read_bytes())
 
 
@@ -148,13 +155,20 @@ def _predict(
     players: pl.DataFrame,
     picks: pl.DataFrame,
     objectives: pl.DataFrame,
+    params: dict,
+    extra: pl.DataFrame | None,
 ) -> pl.DataFrame:
-    params = _parameters()
     weights = params["coefficients"]
     logit = pl.lit(params["intercept"] + _draft(picks, params["hero_weights"]))
     late = ((pl.col("elapsed_seconds") - 600) / 1200).clip(0, 1)
     states = ticks
-    for stats in (_player_stats(players, picks), _objective_stats(ticks, objectives)):
+    for stats in (
+        _player_stats(players, picks),
+        _objective_stats(ticks, objectives),
+        extra,
+    ):
+        if stats is None:
+            continue
         for team in (_ARCHMOTHER, _KING):
             side = stats.filter(pl.col("team_num") == team).drop("team_num")
             states = states.join(side, on="tick", how="left", suffix="_king")
@@ -203,7 +217,9 @@ def win_probability(
         demo: A standard 6v6 replay.
         ticks: Exact ticks to score, instead of a regular stride.
         every: Tick stride from the recording start. Defaults to 64.
-        model: Bundled replay model. Defaults to model/glm-win/1.0.
+        model: Defaults to model/glm-win-all/v0.1. Its pickup and modifier
+            features use boon-data catalogs, downloaded if absent. The earlier
+            model/glm-win/1.0 remains available without catalogs.
 
     Returns:
         A frame sorted by tick with active recording seconds and complementary
@@ -213,12 +229,11 @@ def win_probability(
     Raises:
         ValueError: The game mode, model, or tick selection is unsupported.
     """
-    if model not in (
-        DEFAULT_MODEL,
-        "model/glm-win/v1.0",
-        "glm-win/1.0",
-        "glm-win/v1.0",
-    ):
+    if model in ("model/glm-win/v1.0", "glm-win/1.0", "glm-win/v1.0"):
+        model = _LEGACY_MODEL
+    elif model in ("glm-win-all/v0.1", "glm-win-all/0.1", "model/glm-win-all/0.1"):
+        model = _ALL_MODEL
+    if model not in _ARTIFACTS:
         raise ValueError(
             f"Unknown win probability model {model!r}. Use {DEFAULT_MODEL!r}."
         )
@@ -236,10 +251,15 @@ def win_probability(
             selected = [t for t in selected if t < end]
         if not selected:
             return pl.DataFrame(schema=_SCHEMA)
+    params = _parameters(model)
+    expanded = model == _ALL_MODEL
+    datasets = ["player_ticks", "world_ticks"]
+    if expanded:
+        datasets.extend(["ziplines", "troopers"])
     frames = cast(
         dict[str, pl.DataFrame],
         demo.snapshots(
-            ["player_ticks", "world_ticks"],
+            datasets,
             ticks=selected,
             every=(every or 64) if selected is None else None,
             end_tick=end - 1 if end is not None and selected is None else None,
@@ -254,6 +274,11 @@ def win_probability(
     )
     if active.is_empty():
         return pl.DataFrame(schema=_SCHEMA)
+    if expanded:
+        # Include pickups between samples, sharing one pass across all histories.
+        demo.load(
+            "objectives", "mid_boss", "active_modifiers", "stat_modifier_events", "urn"
+        )
     active = active.with_columns(
         pl.Series(
             "elapsed_seconds",
@@ -261,4 +286,14 @@ def win_probability(
             dtype=pl.Float64,
         )
     )
-    return _predict(active, frames["player_ticks"], demo.players, demo.objectives)
+    picks = demo.players
+    extra = (
+        replay_stats(
+            demo, active["tick"], picks, frames["troopers"], frames["ziplines"]
+        )
+        if expanded
+        else None
+    )
+    return _predict(
+        active, frames["player_ticks"], picks, demo.objectives, params, extra
+    )

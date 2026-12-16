@@ -6,10 +6,12 @@ Public call contracts use Google-style docstrings.
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Literal
 
 import polars as pl
 
 from . import data as data
+from . import stats as stats
 from . import win_prob as win_prob
 from .ability_stats import AbilityStat as AbilityStat
 from .ability_stats import AbilityStatResult as AbilityStatResult
@@ -251,9 +253,9 @@ class Demo:
             InvalidDemoError: Requested replay state cannot be decoded.
 
         Notes:
-            Compatible events share filtered passes. Player/world/trooper snapshots
-            use parallel segments. Zipline tables share their own cached serial
-            history. Previously loaded frames are reused.
+            Compatible events and world ticks can share a replay pass. Player
+            and trooper snapshots use parallel segments. Zipline tables share
+            a cached history. Previously loaded frames are reused.
 
         Examples:
             >>> from boon import Demo
@@ -425,8 +427,9 @@ class Demo:
 
         Notes:
             Supply a selector or tick window. A window alone returns every recorded
-            tick inside it. Player, world, and trooper queries use direct seeks or
-            parallel segments. Zipline queries reuse one cached serial history.
+            tick inside it. Queries reuse loaded player, world, and trooper frames.
+            Otherwise the parser uses direct seeks or replay segments. Zipline
+            queries reuse one cached serial history.
             With data_version, ammo is fraction * finite capacity, rounded to the
             nearest integer with halves rounded up. unlimited_ammo reads INFINITE_CLIP
             from the predicted-state mask and does not change capacity. Missing or
@@ -752,6 +755,49 @@ class Demo:
             pl.DataFrame: Native results used by the public Python wrapper.
         """
         ...
+    def _spatial_stats(
+        self,
+        ticks: list[int],
+        players: list[tuple[int, int, int]],
+        *,
+        patrons: dict[int, tuple[float, float]] | None = ...,
+        directory: Path | None = ...,
+        radius_meters: float = ...,
+    ) -> pl.DataFrame: ...
+    def _pickup_stats(self, directory: Path, tick: int) -> pl.DataFrame: ...
+    def economy_stats(self, /, *, end_tick: int | None = ...) -> pl.DataFrame:
+        """Cumulative damage and economy rates through the selected tick."""
+        ...
+    def positioning_stats(
+        self, /, *, start_tick: int | None = ..., end_tick: int | None = ...
+    ) -> pl.DataFrame:
+        """Movement, uptime and territory over inclusive regulation ticks."""
+        ...
+    def combat_stats(
+        self,
+        /,
+        *,
+        start_tick: int | None = ...,
+        end_tick: int | None = ...,
+        radius_meters: float = ...,
+        data_version: str | None = ...,
+    ) -> pl.DataFrame:
+        """Recorded combat percentage and seconds fighting outnumbered."""
+        ...
+    def lane_stats(
+        self, /, *, end_seconds: float = ..., by: Literal["player", "lane"] = ...
+    ) -> pl.DataFrame:
+        """Individual or paired lane totals through the match-clock cutoff."""
+        ...
+    def pickup_stats(
+        self,
+        /,
+        *,
+        end_tick: int | None = ...,
+        data_version: str | None = ...,
+    ) -> pl.DataFrame:
+        """Recorded permanent bonuses and inferred pickup counts by stat."""
+        ...
     def in_combat(self, /) -> pl.DataFrame:
         """Report the combat state of each player for each tick.
 
@@ -846,7 +892,8 @@ class Demo:
         Args:
             ticks: Exact ticks to score. Omit when using every.
             every: Sample every N recorded ticks. Defaults to 64.
-            model: Bundled GLM release, defaulting to model/glm-win/1.0.
+            model: Defaults to model/glm-win-all/v0.1, which uses boon-data
+                catalogs. Pass model/glm-win/1.0 for the earlier GLM.
 
         Returns:
             A frame with tick, elapsed_seconds, archmother_win_probability,
@@ -911,7 +958,7 @@ class Demo:
     def tick_to_seconds(self, tick: int) -> float:
         """Convert a tick number to seconds elapsed, excluding paused time.
 
-        Automatically loads ``world_ticks`` on first call to determine pauses.
+        Loads ``world_ticks`` if no earlier pass collected pause history.
 
         Args:
             tick: The game tick to convert.
@@ -924,7 +971,7 @@ class Demo:
     def tick_to_clock_time(self, tick: int) -> str:
         """Convert a tick number to a clock time string (for example, ``"3:14"``), excluding paused time.
 
-        Automatically loads ``world_ticks`` on first call to determine pauses.
+        Loads ``world_ticks`` if no earlier pass collected pause history.
 
         Args:
             tick: The game tick to convert.

@@ -1,6 +1,7 @@
 //! Resolve replay inputs without embedding hero IDs, item values or enum numbers.
 pub mod abilities;
 mod modes;
+pub(super) mod pickups;
 
 use super::catalog::{Record, number};
 use super::{

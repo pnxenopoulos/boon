@@ -117,13 +117,18 @@ for hero values and ability bonuses; this command does not calculate them.
 ```bash
 boon stats match.dem --metric kill-participation
 boon stats match.dem -m time-dead
+boon stats match.dem -m economy
+boon stats match.dem -m lane-pairs --end-seconds 600
+boon stats 108575009.dem -m combat --data-version 6712
 ```
 
 **Options:**
 
 | Flag | Description |
 |------|-------------|
-| `--metric <M>` / `-m <M>` | `kill-participation`, `time-dead`, or `in-combat` |
+| `--metric <M>` / `-m <M>` | `kill-participation`, `time-dead`, `in-combat`, `economy`, `positioning`, `combat`, `lane`, `lane-pairs`, or `pickups` |
+| `--end-seconds <S>` | Inclusive match-clock cutoff for lane metrics, default 600 |
+| `--data-version <V>` | Matching boon-data client version for combat and pickups |
 | `--limit <N>` / `-n <N>` | Maximum rows to show (`0` = all) |
 | `--json` | Return JSON |
 

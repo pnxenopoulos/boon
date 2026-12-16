@@ -12,20 +12,48 @@ from polars.testing import assert_frame_equal
 
 
 def test_bundled_model_matches_release_manifest():
+    assert win_prob.DEFAULT_MODEL == "model/glm-win-all/v0.1"
+    artifact = files("boon").joinpath("models", "glm-win-all-v0.1.json")
+    assert hashlib.sha256(artifact.read_bytes()).hexdigest() == (
+        "c9e0c1b8dd0069a69671ce62e06d9dac4fcb31d28f911fd34bac871bef0201b2"
+    )
     artifact = files("boon").joinpath("models", "glm-win-1.0.json")
-    assert win_prob.DEFAULT_MODEL == "model/glm-win/1.0"
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() == (
         "493168ec7172554fb6c54291f57e8ba72e4d6021517afb094ee3301f0ae06357"
     )
 
 
 def test_release_predictor_parity():
+    # WinGLM.predict with iter_graphs(..., glm_features=True) at 058e123.
+    # The offline test catalog uses the replay's 6712 stat enum definitions.
+    demo = Demo(str(_require_demo_fixture()), preload=False)
+    ticks = [1000, 60001, 120001, 187554]
+    frame = demo.win_probability(ticks=[*reversed(ticks), ticks[0]])
+    assert frame["tick"].to_list() == ticks
+    assert frame["players_complete"].all()
+    assert frame["archmother_win_probability"].to_list() == pytest.approx(
+        [
+            0.4032986399691673,
+            0.07329128178686893,
+            0.2903178767161038,
+            0.002486060508080734,
+        ],
+        abs=1e-12,
+    )
+    assert_frame_equal(
+        frame, demo.win_probability(ticks=ticks, model="model/glm-win-all/v0.1")
+    )
+
+
+def test_legacy_predictor_parity():
     # dwp.ml.glm.WinGLM.predict(replay_states(iter_graphs(...))) at the
     # release commit 4a0ff68, using Boon's hero-pawn snapshots. At tick
     # 120001 a dead Archmother player is spectating but still has a hero.
     demo = Demo(str(_require_demo_fixture()), preload=False)
     ticks = [1000, 60001, 120001, 187554]
-    frame = demo.win_probability(ticks=[*reversed(ticks), ticks[0]])
+    frame = demo.win_probability(
+        ticks=[*reversed(ticks), ticks[0]], model="model/glm-win/1.0"
+    )
     assert frame["tick"].to_list() == ticks
     assert frame["elapsed_seconds"].to_list() == [
         15.625,
@@ -98,12 +126,59 @@ class Replay:
             },
             schema_overrides={"tick": pl.Int32},
         )
+        self.troopers = pl.DataFrame(
+            schema={
+                "tick": pl.Int32,
+                "entity_id": pl.Int64,
+                "trooper_type": pl.String,
+                "team_num": pl.Int64,
+                "health": pl.Int64,
+            }
+        )
+        self.ziplines = pl.DataFrame(
+            schema={
+                "tick": pl.Int32,
+                "team_num": pl.Int64,
+                "lane": pl.Int64,
+                "capturable": pl.Boolean,
+            }
+        )
+        self.active_modifiers = pl.DataFrame(
+            schema={
+                "tick": pl.Int32,
+                "event": pl.String,
+                "serial": pl.UInt32,
+                "modifier_id": pl.UInt32,
+                "hero_id": pl.Int64,
+            }
+        )
+        self.mid_boss = pl.DataFrame(schema={"tick": pl.Int32, "event": pl.String})
+        self.urn = pl.DataFrame(
+            schema={"tick": pl.Int32, "event": pl.String, "hero_id": pl.Int64}
+        )
+        self.stat_modifier_events = pl.DataFrame(
+            schema={
+                "tick": pl.Int32,
+                "hero_id": pl.Int64,
+                "stat_type": pl.String,
+                "amount": pl.Float64,
+            }
+        )
+
+    def load(self, *names):
+        assert set(names) == {
+            "objectives",
+            "mid_boss",
+            "active_modifiers",
+            "stat_modifier_events",
+            "urn",
+        }
 
     def tick_to_seconds(self, tick):
         return (tick - 1) / 64
 
     def snapshots(self, datasets, *, every, ticks, end_tick):
-        assert datasets == ["player_ticks", "world_ticks"]
+        assert datasets == ["player_ticks", "world_ticks", "ziplines", "troopers"]
         if ticks is None:
             assert every == 64 and end_tick == 192
             selected = pl.col("tick") <= end_tick
@@ -113,6 +188,8 @@ class Replay:
         return {
             "player_ticks": self.states.filter(selected),
             "world_ticks": self.world.filter(selected),
+            "ziplines": self.ziplines.filter(selected),
+            "troopers": self.troopers.filter(selected),
         }
 
 
@@ -121,7 +198,7 @@ def test_no_future_objectives_pauses_or_winner_leakage():
     result = demo.win_probability()
     assert result["tick"].to_list() == [1, 129]
     # One fewer standing walker and a full walker health bar lost by Hidden King.
-    expected = 1 / (1 + math.exp(-0.49131357518031815 - 0.6969096824942901))
+    expected = 1 / (1 + math.exp(-0.400407452821776 - 0.3135782017259285))
     assert result["archmother_win_probability"].to_list() == pytest.approx(
         [0.5, expected]
     )
@@ -131,6 +208,79 @@ def test_no_future_objectives_pauses_or_winner_leakage():
     assert_frame_equal(result, demo.win_probability(ticks=[1, 65, 129, 193, 200]))
     for ticks in ([], [65], [193]):
         assert_frame_equal(result.clear(), demo.win_probability(ticks=ticks))
+
+
+def test_default_uses_lane_shares_guardians_and_intervening_pickups():
+    demo = Replay()
+    demo.objectives = demo.objectives.clear()
+    demo.ziplines = pl.DataFrame(
+        [
+            (129, 3, 1, True),
+            (129, 2, 1, False),
+            (129, None, 1, True),
+            (129, 3, 4, True),
+            (129, 2, 4, True),
+            (129, 0, 4, True),
+        ],
+        schema=demo.ziplines.schema,
+        orient="row",
+    )
+    demo.troopers = pl.DataFrame(
+        [
+            (129, 1, "trooper_boss", 3, 100),
+            (129, 2, "trooper_boss", 2, 0),
+            (129, 3, "trooper", 2, 100),
+        ],
+        schema=demo.troopers.schema,
+        orient="row",
+    )
+    demo.mid_boss = pl.DataFrame(
+        [(50, "killed")], schema=demo.mid_boss.schema, orient="row"
+    )
+    demo.active_modifiers = pl.DataFrame(
+        [
+            (51, "applied", 1, 1010722030, 102),
+            (51, "applied", 2, 1010722030, 104),
+            (55, "applied", 3, 201785745, 101),
+            (90, "removed", 3, 201785745, 101),
+            (129, "applied", 4, 2161948557, 102),
+            (130, "removed", 4, 2161948557, 102),
+        ],
+        schema=demo.active_modifiers.schema,
+        orient="row",
+    )
+    demo.urn = pl.DataFrame(
+        [(80, "returned", 101)], schema=demo.urn.schema, orient="row"
+    )
+    demo.stat_modifier_events = pl.DataFrame(
+        [
+            (72, 102, "health", 5.0),
+            (75, 102, "health", -2.0),
+            (100, 102, "health", 2.0),
+        ],
+        schema=demo.stat_modifier_events.schema,
+        orient="row",
+    )
+    # Equal lane weights yield a 0.5 advantage. Two recipients share one
+    # capture. Recovering a penalty contributes no second permanent gain.
+    ticks = demo.world.filter(pl.col("tick") < demo.game_over_tick)["tick"]
+    stats = win_prob.replay_stats(
+        demo, ticks, demo.players, demo.troopers, demo.ziplines
+    )
+    captures = stats.filter(pl.col("team_num") == 3).sort("tick")["mid_boss_captures"]
+    assert captures.to_list() == [0, 1, 1]
+    logit = (
+        0.5 * 0.518405521532982
+        + 0.2181347492297188
+        + 2 * 0.19765150515750876
+        + 0.08197391389231072
+        - 0.39057460095612895
+        + 0.010764633312759902
+    )
+    expected = [0.5, 1 / (1 + math.exp(-logit))]
+    assert demo.win_probability()[
+        "archmother_win_probability"
+    ].to_list() == pytest.approx(expected)
 
 
 def test_incomplete_players_neutralize_stats_but_preserve_draft_and_objectives():

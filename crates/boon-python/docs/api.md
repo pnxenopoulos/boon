@@ -454,6 +454,85 @@ damage_matrix = player_damage.pivot(
 
 **Raises:** `DemoMessageError` if the post-match message is missing or invalid.
 
+(player-metrics)=
+#### Player and lane statistics
+
+These methods return Polars DataFrames. Individual results include `steam_id`,
+`hero_id`, and `team_num`. Use `steam_id` to join players across hero changes.
+
+```python
+from boon import Demo
+
+demo = Demo("108575009.dem", preload=False)
+version = "6712"  # Match this to the replay's boon-data client version.
+economy = demo.economy_stats()
+position = demo.positioning_stats()
+combat = demo.combat_stats(data_version=version)
+bonuses = demo.pickup_stats(data_version=version)
+laners = demo.lane_stats(end_seconds=600)
+pairs = demo.lane_stats(end_seconds=600, by="lane")
+```
+
+Economy, positioning and combat use unpaused regulation ticks through game
+over. Tick bounds are inclusive. Empty windows and missing regulation time
+raise `ValueError`. Boon uses the HUD duration to exclude pregame ticks when
+available. See `regulation_ticks` for the fallback in older recordings.
+
+**`economy_stats(end_tick=None)`** reads the live scoreboard at the last active
+tick through the cutoff. It includes `tick`, `net_worth` (gold), `deaths`,
+`hero_damage`, and `objective_damage`.
+
+| Column | Calculation |
+| --- | --- |
+| `damage_per_minute`, `souls_per_minute` | Hero damage or net worth divided by elapsed regulation minutes |
+| `pct_team_damage`, `pct_team_souls` | Percent of the team's hero damage or net worth. Null for incomplete or zero team totals |
+| `damage_per_death` | Hero damage divided by at least one death |
+| `damage_per_net_worth` | Hero plus objective damage divided by net worth. Null at zero net worth |
+
+**`positioning_stats(start_tick=None, end_tick=None)`** measures movement
+between consecutive living samples. Death and respawn jumps are excluded.
+Position gaps leave the player's movement results null. Missing Patrons leave
+the map-relative columns null.
+
+| Column | Meaning |
+| --- | --- |
+| `ticks_alive`, `seconds_alive`, `pct_alive` | Time alive and uptime as a percentage of the window |
+| `distance`, `average_speed` | Horizontal path in Source units and units per second alive |
+| `pct_enemy_half` | Percent of alive ticks closer to the enemy Patron |
+| `avg_depth_pct` | Mean position projected onto the line from own Patron (0%) to enemy Patron (100%), clamped to that range |
+| `pct_own_zone`, `pct_middle_zone`, `pct_enemy_zone` | Percent of alive ticks below 42% depth, from 42% through 58%, and above 58% |
+| `avg_patron_distance_pct` | Mean horizontal distance from own Patron as a percentage of the distance between Patrons |
+
+**`combat_stats(start_tick=None, end_tick=None, radius_meters=30, data_version=None)`**
+reads the recorded `IN_COMBAT` state. The separate `in_combat()` helper uses
+damage timers. `ticks_in_combat`, `seconds_in_combat`, and `pct_in_combat` cover
+the selected window. `ticks_outnumbered` and `seconds_outnumbered` count time
+alive in combat with more living enemies than allies inside the 3D radius.
+The player counts as an ally. Missing evidence leaves the affected total null.
+
+**`lane_stats(end_seconds=600, by="player")`** uses the recorded assigned
+`lane` and the last `snapshot_time_s` at or before the match-clock cutoff.
+For example, a 10-minute cutoff can return a 9-minute sample. Boon keeps
+`net_worth`, `kills`, `deaths`, `assists`, `creep_kills`, `denies`,
+`player_damage`, and `player_healing`. With `by="lane"`, Boon sums each
+counter by lane and team, with parallel lists of `hero_ids` and
+`snapshot_times_s`. A missing sample or counter leaves that total null.
+Unassigned players appear only in individual results.
+
+**`pickup_stats(end_tick=None, data_version=None)`** reads the controller at
+the selected tick, defaulting to game over. It returns `tick`, `stat_type`,
+`amount`, and `count` for each identified permanent pickup stat. Health and
+spirit power use points. Ammo, weapon damage, fire rate, cooldown reduction,
+bullet resist, and spirit resist use percentage points. Move speed uses m/s.
+Boon infers counts separately for each pickup tier. A missing unit value or
+nonintegral ratio leaves the combined count null. Unknown and ambiguous
+sources are omitted.
+
+For combat and pickups, **pass the replay's matching `data_version`**.
+State bit numbers and pickup values can change between builds. If omitted,
+Boon warns and uses the newest installed catalog, or downloads the latest if
+none is installed. Both results include the selected `data_version`.
+
 (kill-participation)=
 #### `kill_participation()`
 
@@ -494,10 +573,17 @@ complete = scores.filter(pl.col("players_complete"))
 ```
 
 Estimate each team's chance of winning a standard 6v6 match. Boon bundles
-[`model/glm-win/1.0`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model%2Fglm-win%2F1.0)
-as `boon.win_prob.DEFAULT_MODEL`. The spelling `model/glm-win/v1.0` selects
-the same model. Scoring works offline without a catalog or training libraries.
-Street Brawl is unsupported.
+[`model/glm-win-all/v0.1`](https://github.com/pnxenopoulos/deadlock-win-prob/releases/tag/model/glm-win-all/v0.1)
+as `boon.win_prob.DEFAULT_MODEL`. It uses the newest verified local boon-data
+catalog for modifiers, urn events and permanent stat gains. If no catalog is
+installed, Boon downloads one on first use. Scoring works offline once the
+catalog is installed. Numeric stat IDs can change across game versions. For
+reproducible comparisons, use the same catalog and model release on each run.
+Check the selected version with `boon.data.resolve_version()`. No training
+libraries are required.
+
+For the earlier, catalog-free model, pass `model="model/glm-win/1.0"` to
+either the scorer or the plot. Street Brawl is unsupported.
 
 Use a positive `every` stride or request exact `ticks`. The output has one
 row per selected active tick in chronological order. Boon skips paused ticks,
@@ -513,7 +599,11 @@ ticks without world state, and ticks at or after the game-over event.
 
 The GLM uses the fixed draft, team differences in net worth, living heroes,
 health and level, and the latest observed walker, barracks, shrine and patron
-states. The weights for net worth and living heroes change between minutes
+states. The default release also compares standing Guardians, zipline control
+averaged across lanes, Mid Boss captures, heroes with Rejuvenators, active
+bridge buffs, urn returns and permanent stat gains. A capture has zero direct
+weight in this release. Rejuvenators contribute separately. The weights for
+net worth and living heroes change between minutes
 10 and 30 of active recording time. The score never uses the eventual winner.
 
 When a hero is missing, the model drops the player comparisons for that tick.
@@ -869,8 +959,10 @@ Boon tries `m_hPawn`. If neither handle resolves a hero, Boon skips the row.
 Boon loads this dataset on first access.
 
 Barrier values come from recorded packet changes. The first player snapshot
-query builds a cached barrier history. Direct seeks and full passes use this
-same history. Later queries reuse it. Barrier snapshots use no boon-data catalog.
+query reads changes through the last requested tick. Later queries reuse the
+history for earlier ticks and resume from the saved replay position for later
+ticks. Loading all player ticks completes the history and releases the saved
+position. Barrier snapshots use no boon-data catalog.
 
 **Player fields** (from the player pawn and controller):
 
@@ -1775,6 +1867,11 @@ Each function also has a `Demo` method with the same parameters and result colum
 
 | Function | Demo method |
 | --- | --- |
+| `stats.economy_stats()` | {ref}`demo.economy_stats() <player-metrics>` |
+| `stats.positioning_stats()` | {ref}`demo.positioning_stats() <player-metrics>` |
+| `stats.combat_stats()` | {ref}`demo.combat_stats() <player-metrics>` |
+| `stats.lane_stats()` | {ref}`demo.lane_stats() <player-metrics>` |
+| `stats.pickup_stats()` | {ref}`demo.pickup_stats() <player-metrics>` |
 | `stats.kill_participation()` | {ref}`demo.kill_participation() <kill-participation>` |
 | `stats.time_dead()` | {ref}`demo.time_dead() <time-dead>` |
 | `stats.in_combat()` | {ref}`demo.in_combat() <in-combat>` |

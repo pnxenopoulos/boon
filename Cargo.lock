@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "boon-proto"
-version = "0.5.11308769+6897"
+version = "0.6.11337474+6913"
 dependencies = [
  "bytes",
  "prost",

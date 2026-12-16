@@ -50,6 +50,42 @@ def test_each_sample_has_a_fresh_demo_and_only_cached_case_preloads(monkeypatch,
     assert result["output"]["frame"]["rows"] == 2
 
 
+@pytest.mark.parametrize("kind,tick", [("early", 101), ("single", 508), ("late", 914)])
+def test_single_tick_benchmarks_sample_different_replay_positions(kind, tick):
+    class Demo:
+        total_ticks = 1016
+
+    assert bench_parse.snapshot_args(Demo(), kind) == {"ticks": tick}
+
+
+@pytest.mark.parametrize(
+    "case,setup",
+    [
+        ("snapshot/window", []),
+        ("snapshot/warm_window", [{"ticks": 500}]),
+        ("snapshot/cached_window", ["player_ticks"]),
+    ],
+)
+def test_snapshot_window_setup(monkeypatch, tmp_path, case, setup):
+    calls = []
+
+    class Demo:
+        total_ticks = 1000
+
+        def load(self, name):
+            calls.append(name)
+
+        def snapshots(self, **kwargs):
+            calls.append(kwargs)
+            return pl.DataFrame({"tick": [500]})
+
+    path = tmp_path / "demo.dem"
+    path.write_bytes(b"test input")
+    monkeypatch.setattr(bench_parse, "open_demo", lambda *a, **kw: Demo())
+    bench_parse.measure(path, case, repeat=1, warmup=0)
+    assert calls == [*setup, {"start_tick": 500, "end_tick": 564}]
+
+
 def report():
     return {
         "harness_sha256": "harness",

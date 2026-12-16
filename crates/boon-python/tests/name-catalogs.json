@@ -491,6 +491,36 @@
   ],
   "modifiers": [
     {
+      "modifier_id": 201785745,
+      "modifier_name": "gun_powerup_pickup",
+      "qualified_modifier_id": 2161948557,
+      "qualified_modifier_name": "gun_powerup_pickup/gun_powerup_pickup"
+    },
+    {
+      "modifier_id": 754654000,
+      "modifier_name": "movement_powerup_pickup",
+      "qualified_modifier_id": 1166470543,
+      "qualified_modifier_name": "movement_powerup_pickup/movement_powerup_pickup"
+    },
+    {
+      "modifier_id": 15572055,
+      "modifier_name": "casting_powerup_pickup",
+      "qualified_modifier_id": 323340124,
+      "qualified_modifier_name": "casting_powerup_pickup/casting_powerup_pickup"
+    },
+    {
+      "modifier_id": 828222066,
+      "modifier_name": "survival_powerup_pickup",
+      "qualified_modifier_id": 2661205816,
+      "qualified_modifier_name": "survival_powerup_pickup/survival_powerup_pickup"
+    },
+    {
+      "modifier_id": 1010722030,
+      "modifier_name": "modifier_citadel_rebirth_credit",
+      "qualified_modifier_id": 4246464746,
+      "qualified_modifier_name": "citadel_item_pickup_rejuv/modifier_citadel_rebirth_credit"
+    },
+    {
       "modifier_id": 3285944580,
       "modifier_name": "modifier_afterburn_dot",
       "qualified_modifier_id": 1364211883,

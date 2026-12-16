@@ -99,6 +99,11 @@ impl StateCatalog {
         })
     }
 
+    /// Whether the catalog defines a short state name such as `IN_COMBAT`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.values().any(|state| state.as_ref() == name)
+    }
+
     fn decode(&self, words: &[u32]) -> DecodedStates {
         let mut names = Vec::new();
         let mut unknown = Vec::new();
@@ -185,17 +190,15 @@ impl StateEvidenceKeys {
         Some(Self([predicted?, enabled?, disabled?]))
     }
 
-    pub(crate) fn read(&self, pawn: &Entity) -> Option<Vec<u32>> {
-        let mut evidence = Vec::new();
-        let mut words = Vec::new();
+    pub(crate) fn read_into(&self, pawn: &Entity, evidence: &mut Vec<u32>) -> Option<()> {
+        evidence.clear();
         for keys in &self.0 {
-            keys.read(pawn, &mut words)?;
-            evidence.resize(words.len().max(evidence.len()), 0);
-            for (bits, word) in evidence.iter_mut().zip(&words) {
-                *bits |= word;
+            evidence.resize(keys.0.len().max(evidence.len()), 0);
+            for (bits, &key) in evidence.iter_mut().zip(&keys.0) {
+                *bits |= u32::try_from(integer(pawn, Some(key))?).ok()?;
             }
         }
-        Some(evidence)
+        Some(())
     }
 }
 

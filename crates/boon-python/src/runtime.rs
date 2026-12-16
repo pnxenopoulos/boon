@@ -300,6 +300,18 @@ impl Demo {
         ticks.sort_unstable();
         ticks.dedup();
 
+        if let Some(players) = self.cached_frame(Dataset::PlayerTicks) {
+            let positions = players
+                .select(["tick", "hero_id", "x", "y"])
+                .map_err(|error| InvalidDemoError::new_err(error.to_string()))?;
+            return TickPredicate::Set {
+                ticks: ticks.into_iter().collect(),
+                start: i32::MIN,
+                end: i32::MAX,
+            }
+            .select(&positions);
+        }
+
         let filter: HashSet<&str> = ["CCitadelPlayerPawn", "CCitadelPlayerController"]
             .into_iter()
             .collect();
@@ -325,69 +337,91 @@ impl Demo {
             return merged.into_dataframe();
         }
 
-        let selected: HashSet<i32> = ticks.into_iter().collect();
+        let selected = TickPredicate::Set {
+            ticks: ticks.into_iter().collect(),
+            start: i32::MIN,
+            end: i32::MAX,
+        };
         let offsets = self.parser.full_packet_offsets().map_err(to_py_err)?;
-        let count = parallel_segments().min(offsets.len().max(1));
-        if count <= 1 {
-            query
-                .decode_segment(None, i32::MAX, &filter, |ctx| {
-                    if selected.contains(&ctx.tick()) {
-                        merged.collect_tick(ctx, &keys);
-                    }
-                })
-                .map_err(to_py_err)?;
-            return merged.into_dataframe();
-        }
-
-        let ranges = segment_ranges(&offsets, count);
-        let query = &query;
-        let parts: PyResult<Vec<DataFrame>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = ranges
-                .iter()
-                .map(|&(start, end_tick)| {
-                    let filter = &filter;
-                    let keys = &keys;
-                    let selected = &selected;
-                    scope.spawn(move || -> PyResult<DataFrame> {
-                        let mut columns = PlayerPositionCols::default();
-                        query
-                            .decode_segment(start, end_tick, filter, |ctx| {
-                                if selected.contains(&ctx.tick()) {
-                                    columns.collect_tick(ctx, keys);
-                                }
-                            })
-                            .map_err(to_py_err)?;
-                        columns.into_dataframe()
+        let workers = parallel_segments().min(offsets.len().max(1));
+        let ranges = selected.ranges(&offsets, workers);
+        let collect = |group: &[(Option<usize>, i32)]| {
+            let mut columns = PlayerPositionCols::default();
+            for &(start, end_tick) in group {
+                query
+                    .decode_segment(start, end_tick, &filter, |ctx| {
+                        if selected.matches(ctx.tick()) {
+                            columns.collect_tick(ctx, &keys);
+                        }
                     })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("position segment thread panicked"))
-                .collect()
-        });
-        let mut frames = parts?.into_iter();
-        let mut merged = frames.next().expect("position segments are nonempty");
-        for frame in frames {
-            merged.vstack_mut(&frame).map_err(|error| {
-                InvalidDemoError::new_err(format!("Failed to combine position frames: {error}"))
-            })?;
+                    .map_err(to_py_err)?;
+            }
+            columns.into_dataframe()
+        };
+        if workers == 1 || ranges.len() <= 1 {
+            return collect(&ranges);
         }
-        Ok(merged)
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = ranges
+                .chunks(ranges.len().div_ceil(workers))
+                .map(|group| scope.spawn(|| collect(group)))
+                .collect();
+            let mut merged = None;
+            for handle in handles {
+                append_snapshot_frame(
+                    &mut merged,
+                    Some(handle.join().expect("position segment thread panicked")?),
+                )?;
+            }
+            Ok(merged.expect("position segments are nonempty"))
+        })
     }
 
-    fn barrier_timeline(&self, wants: SnapWants) -> PyResult<Option<&BarrierTimeline>> {
+    fn barriers(&self) -> PyResult<std::sync::MutexGuard<'_, BarrierTimeline>> {
+        self.cached_barriers
+            .lock()
+            .map_err(|_| InvalidDemoError::new_err("barrier history lock poisoned"))
+    }
+
+    fn barrier_timeline(
+        &self,
+        wants: SnapWants,
+        end: i32,
+    ) -> PyResult<Option<std::sync::MutexGuard<'_, BarrierTimeline>>> {
         if !wants.player_ticks {
             return Ok(None);
         }
-        if self.cached_barriers.get().is_none() {
-            let timeline = BarrierTimeline::build(&self.parser).map_err(to_py_err)?;
-            let _ = self.cached_barriers.set(timeline);
-        }
-        Ok(self.cached_barriers.get())
+        let mut history = self.barriers()?;
+        history
+            .extend_through(&self.parser, end)
+            .map_err(to_py_err)?;
+        Ok(Some(history))
     }
 
     pub(super) fn snapshot_frames(
+        &self,
+        mut wants: SnapWants,
+        pred: &TickPredicate,
+        direct: bool,
+    ) -> PyResult<SnapshotFrames> {
+        let cached = |requested: &mut bool, dataset| -> PyResult<Option<DataFrame>> {
+            if *requested && let Some(frame) = self.cached_frame(dataset) {
+                *requested = false;
+                return pred.select(frame).map(Some);
+            }
+            Ok(None)
+        };
+        let pt = cached(&mut wants.player_ticks, Dataset::PlayerTicks)?;
+        let wt = cached(&mut wants.world_ticks, Dataset::WorldTicks)?;
+        let tr = cached(&mut wants.troopers, Dataset::Troopers)?;
+        if !wants.any() {
+            return Ok((pt, wt, tr));
+        }
+        let (players, world, troopers) = self.decode_snapshots(wants, pred, direct)?;
+        Ok((pt.or(players), wt.or(world), tr.or(troopers)))
+    }
+
+    fn decode_snapshots(
         &self,
         wants: SnapWants,
         pred: &TickPredicate,
@@ -399,7 +433,7 @@ impl Demo {
                 return Ok((None, None, None));
             }
             if direct && let TickPredicate::Set { ticks, .. } = pred {
-                return self.snapshots_at_ticks(ticks.iter().copied().collect(), wants);
+                return self.snapshots_at_ticks(ticks.iter().copied().collect(), wants, workers);
             }
             self.build_snapshots_parallel(wants, pred, segments, workers)
         };
@@ -425,7 +459,11 @@ impl Demo {
             workers - workers / 2
         };
         // Keep the same player restart points. A different keyframe can omit live entities.
-        let player_workers = if self.cached_barriers.get().is_some() {
+        let player_workers = if wants.player_ticks
+            && self
+                .barriers()?
+                .covers(pred.bounds().map_or(i32::MIN, |(_, end)| end))
+        {
             player_segments.min(workers.div_ceil(2))
         } else {
             player_segments
@@ -515,8 +553,16 @@ impl Demo {
         let query = self.parser.query(&properties).map_err(to_py_err)?;
 
         let offsets = self.parser.full_packet_offsets().map_err(to_py_err)?;
-        let n = segment_count.min(offsets.len().max(1));
-        let ranges = segment_ranges(&offsets, n);
+        let segments = segment_count.min(offsets.len().max(1));
+        let ranges = if wants.troopers {
+            segment_ranges(&offsets, segments)
+        } else {
+            pred.ranges(&offsets, segments)
+        };
+        let n = ranges.len();
+        if n == 0 {
+            return SegSnap::default().into_frames(wants, Some(&BarrierTimeline::default()));
+        }
         let collect = |ranges: &[(Option<usize>, i32)]| -> PyResult<SegSnap> {
             let mut cols = SegSnap::default();
             for &(start, end_tick) in ranges {
@@ -531,17 +577,22 @@ impl Demo {
             Ok(cols)
         };
 
-        let workers = workers.min(n);
-        if workers == 1 {
-            let barriers = self.barrier_timeline(wants)?;
-            return collect(&ranges)?.into_frames(wants, barriers);
-        }
-        let overlap = wants.player_ticks
-            && self.cached_barriers.get().is_none()
+        let end = pred.bounds().map_or(i32::MIN, |(_, end)| end);
+        let overlap = workers > 1
+            && wants.player_ticks
+            && !self.barriers()?.covers(end)
             && pred.is_sparse(self.total_ticks);
+        let workers = (workers - usize::from(overlap)).min(n);
+        let history = if overlap {
+            None
+        } else {
+            self.barrier_timeline(wants, end)?
+        };
+        if workers == 1 && !overlap {
+            return collect(&ranges)?.into_frames(wants, history.as_deref());
+        }
         std::thread::scope(|scope| {
             // Group the same keyframe ranges so restart points never change.
-            let workers = workers - usize::from(overlap);
             let cut = |worker: usize| (worker * n).div_ceil(workers);
             let groups = (0..workers).map(|i| &ranges[cut(i)..cut(i + 1)]);
             let mut merged = (None, None, None);
@@ -556,15 +607,15 @@ impl Demo {
                 let handles: Vec<_> = groups
                     .map(|group| scope.spawn(move || collect(group)))
                     .collect();
-                let barriers = self.barrier_timeline(wants)?;
+                let barriers = self.barrier_timeline(wants, end)?;
                 for handle in handles {
                     let cols = handle.join().expect("snapshot segment thread panicked")?;
-                    append(cols.into_frames(wants, barriers)?)?;
+                    append(cols.into_frames(wants, barriers.as_deref())?)?;
                 }
             } else {
                 // Dense exports need every worker. Finish frames in the worker
                 // so temporary column buffers can be released immediately.
-                let barriers = self.barrier_timeline(wants)?;
+                let barriers = history.as_deref();
                 let handles: Vec<_> = groups
                     .map(|group| scope.spawn(move || collect(group)?.into_frames(wants, barriers)))
                     .collect();
@@ -576,52 +627,57 @@ impl Demo {
         })
     }
 
-    /// Get requested datasets at one tick with `parse_to_tick`.
-    ///
-    /// Return empty frames when the demo does not emit `tick`. Each full packet
-    /// contains a new keyframe for these entities. Therefore, a direct seek
-    /// produces the same state as a full decode at `tick`.
-    pub(super) fn snapshot_at_tick(&self, tick: i32, wants: SnapWants) -> PyResult<SnapshotFrames> {
-        let barriers = self.barrier_timeline(wants)?;
-        let ctx = self.parser.parse_to_tick(tick).map_err(to_py_err)?;
-        let mut cols = SegSnap::default();
-        if ctx.tick() == tick {
-            let keys = SnapKeys {
-                ammo: if wants.player_ticks {
-                    AmmoKeys::resolve(&ctx)
-                } else {
-                    AmmoKeys::default()
-                },
-                pt: PtKeys::resolve(&ctx),
-                wk: WkKeys::resolve(&ctx),
-                tk: TkKeys::resolve(&ctx),
-            };
-            cols.collect_tick(&ctx, &keys, wants);
-        }
-        cols.into_frames(wants, barriers)
-    }
-
     /// Get requested datasets at a small set of ticks with direct seeks.
     ///
     /// Sort and deduplicate the ticks so row order matches a normal decode.
     /// The caller limits this path to small explicit requests. A full pass is
     /// faster when the request contains many ticks.
-    pub(super) fn snapshots_at_ticks(
+    fn snapshots_at_ticks(
         &self,
         mut ticks: Vec<i32>,
         wants: SnapWants,
+        workers: usize,
     ) -> PyResult<SnapshotFrames> {
         ticks.sort_unstable();
         ticks.dedup();
 
-        let mut merged = (None, None, None);
-        for tick in ticks {
-            let (pt, wt, tr) = self.snapshot_at_tick(tick, wants)?;
-            append_snapshot_frame(&mut merged.0, pt)?;
-            append_snapshot_frame(&mut merged.1, wt)?;
-            append_snapshot_frame(&mut merged.2, tr)?;
+        let end = ticks.last().copied().unwrap_or(i32::MIN);
+        let collect = || -> PyResult<SegSnap> {
+            let mut cols = SegSnap::default();
+            for &tick in &ticks {
+                let ctx = self.parser.parse_to_tick(tick).map_err(to_py_err)?;
+                if ctx.tick() != tick {
+                    continue;
+                }
+                let keys = SnapKeys {
+                    ammo: if wants.player_ticks {
+                        AmmoKeys::resolve(&ctx)
+                    } else {
+                        AmmoKeys::default()
+                    },
+                    pt: PtKeys::resolve(&ctx),
+                    wk: WkKeys::resolve(&ctx),
+                    tk: TkKeys::resolve(&ctx),
+                };
+                cols.collect_tick(&ctx, &keys, wants);
+            }
+            Ok(cols)
+        };
+
+        // Seek entities independently while one ordered modifier pass advances
+        // through the last requested tick. Resolve barriers after joining.
+        if workers > 1 && wants.player_ticks && !self.barriers()?.covers(end) {
+            return std::thread::scope(|scope| {
+                let handle = scope.spawn(collect);
+                let barriers = self.barrier_timeline(wants, end)?;
+                handle
+                    .join()
+                    .expect("snapshot seek thread panicked")?
+                    .into_frames(wants, barriers.as_deref())
+            });
         }
-        Ok(merged)
+        let barriers = self.barrier_timeline(wants, end)?;
+        collect()?.into_frames(wants, barriers.as_deref())
     }
 
     /// Populate the caches for the requested snapshot datasets that aren't already loaded.
@@ -638,7 +694,7 @@ impl Demo {
         if !wants.any() {
             return Ok(());
         }
-        let (pt, wt, tr) = self.snapshot_frames(wants, &TickPredicate::All, false)?;
+        let (pt, wt, tr) = self.decode_snapshots(wants, &TickPredicate::All, false)?;
         if let Some(df) = pt {
             self.cached_datasets[Dataset::PlayerTicks] = Some(df);
         }

@@ -9,6 +9,7 @@ use crate::{Parser, rulesets::Rule};
 pub use batch::{StatBatch, StatBatchResult};
 pub use catalog::StatCatalog;
 pub use inputs::abilities as ability_stats;
+pub use inputs::pickups::PickupBonus;
 pub use replay::StatReplay;
 use serde::Serialize;
 use std::collections::HashMap;
