@@ -2,6 +2,65 @@ use boon_parser::world_position;
 
 use crate::*;
 
+/// Slotted entities in ascending index order, including dormant ones. Seed
+/// from signon or a seek, then advance on every tick of a continuous segment.
+#[derive(Default)]
+pub(super) struct EntitySlots {
+    initialized: bool,
+    indices: Vec<i32>,
+}
+
+impl EntitySlots {
+    pub(super) fn advance(&mut self, ctx: &boon_parser::Context, matches: impl Fn(&str) -> bool) {
+        use boon_parser::EntityChangeKind::{Created, Deleted, Reactivated, Updated};
+        let entities = ctx.entities();
+        if !self.initialized {
+            self.initialized = true;
+            self.indices.extend(
+                entities
+                    .iter()
+                    .filter(|(_, e)| matches(&e.class_name))
+                    .map(|(i, _)| i),
+            );
+            return;
+        }
+        for change in entities.entity_changes() {
+            if change.kind == Updated || !matches(&change.class_name) {
+                continue;
+            }
+            match (change.kind, self.indices.binary_search(&change.index)) {
+                (Deleted, Ok(i)) => {
+                    self.indices.remove(i);
+                }
+                (Created | Reactivated, Err(i)) => self.indices.insert(i, change.index),
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn iter<'a>(
+        &'a self,
+        ctx: &'a boon_parser::Context,
+    ) -> impl Iterator<Item = &'a boon_parser::Entity> {
+        self.indices.iter().filter_map(|&i| ctx.entities().get(i))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PlayerSlots {
+    controllers: EntitySlots,
+    weapons: EntitySlots,
+}
+
+impl PlayerSlots {
+    pub(super) fn advance(&mut self, ctx: &boon_parser::Context, ammo: &AmmoKeys) {
+        self.controllers
+            .advance(ctx, |class| class == "CCitadelPlayerController");
+        self.weapons
+            .advance(ctx, |class| ammo.0.contains_key(class));
+    }
+}
+
 /// Transfer primitive buffers into Polars without copying their values.
 fn numeric_column<T>(name: &str, values: Vec<T>) -> Column
 where
@@ -129,9 +188,13 @@ impl AmmoKeys {
         self.0.keys().map(String::as_str)
     }
 
-    fn collect(&self, ctx: &boon_parser::Context, by_owner: &mut HashMap<u32, Option<f32>>) {
+    fn collect<'a>(
+        &self,
+        weapons: impl Iterator<Item = &'a boon_parser::Entity>,
+        by_owner: &mut HashMap<u32, Option<f32>>,
+    ) {
         by_owner.clear();
-        for (_, entity) in ctx.entities().iter() {
+        for entity in weapons {
             let Some(keys) = self.0.get(entity.class_name.as_ref()) else {
                 continue;
             };
@@ -577,12 +640,9 @@ impl PtCols {
         ctx: &boon_parser::Context,
         k: &PtKeys,
         ammo: &HashMap<u32, Option<f32>>,
+        controllers: &EntitySlots,
     ) {
-        for (_, ctrl) in ctx
-            .entities()
-            .iter()
-            .filter(|(_, e)| e.class_name.as_ref() == "CCitadelPlayerController")
-        {
+        for ctrl in controllers.iter(ctx) {
             let Some((pawn_handle, pawn, hid)) = k.player_pawn(ctx.entities(), ctrl) else {
                 continue;
             };
@@ -1003,10 +1063,13 @@ impl SegSnap {
         ctx: &boon_parser::Context,
         keys: &SnapKeys,
         wants: SnapWants,
+        slots: &PlayerSlots,
     ) {
         if wants.player_ticks {
-            keys.ammo.collect(ctx, &mut self.ammo_by_owner);
-            self.pt.collect_tick(ctx, &keys.pt, &self.ammo_by_owner);
+            keys.ammo
+                .collect(slots.weapons.iter(ctx), &mut self.ammo_by_owner);
+            self.pt
+                .collect_tick(ctx, &keys.pt, &self.ammo_by_owner, &slots.controllers);
         }
         if wants.world_ticks {
             self.wt.collect_tick(ctx, &keys.wk);

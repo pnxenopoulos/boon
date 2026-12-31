@@ -121,14 +121,20 @@ demo.load("kills", "player_ticks", "world_ticks")
 
 Load one or more datasets from the demo. Use `available_datasets()` to get accepted names.
 
-Boon skips datasets that are already loaded. Event and entity datasets share
-one filtered pass. Player, world, and trooper snapshots share a parallel pass.
-A mixed request uses one pass for each group. Zipline tables share a separate
-filtered history pass, cached for later snapshot queries.
+For a mixed export, use `Demo("match.dem", preload=False)` and request the
+datasets together. Boon reuses cached tables. It reads events and state
+changes in match order so that cooldowns and modifier lifetimes carry across
+keyframes. World ticks can share this pass.
 
-Combat and `ability_ticks` loads decode only needed properties. Requests that
-also load `active_modifiers` or `urn` keep full entity fields. Later schema
-changes also use full decoding.
+Player and trooper snapshots use parallel replay segments. Both zipline
+tables share one history, which Boon also caches for later snapshot queries.
+When workers are available, these independent reads can run alongside the
+event pass. The default worker budget comes from the available CPU count.
+Set `BOON_TICK_SEGMENTS=1` for sequential playback.
+
+Boon selects the pawn, controller and ability fields needed by the requested
+datasets, including `active_modifiers` and `urn`. Replays with later schema
+changes use full field decoding.
 
 **Parameters:**
 

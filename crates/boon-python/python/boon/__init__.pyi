@@ -254,9 +254,9 @@ class Demo:
             InvalidDemoError: Requested replay state cannot be decoded.
 
         Notes:
-            Compatible events and world ticks can share a replay pass. Player
-            and trooper snapshots use parallel segments. Zipline tables share
-            a cached history. Previously loaded frames are reused.
+            Events are read in match order. Independent snapshot and zipline
+            readers can run alongside them. Set BOON_TICK_SEGMENTS=1 to use
+            sequential playback. Previously loaded frames are reused.
 
         Examples:
             >>> from boon import Demo

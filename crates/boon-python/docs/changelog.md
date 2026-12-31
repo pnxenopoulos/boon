@@ -7,6 +7,14 @@ a breaking change.
 
 ## Unreleased
 
+- Speed up mixed `Demo.load()` requests by running snapshots and zipline
+  history alongside the ordered event pass when workers are available.
+  Set `BOON_TICK_SEGMENTS=1` for sequential playback.
+- Track controllers, weapons and Rift spawners as their slots change. Decode
+  fewer fields for modifier, urn and controller queries and write damage
+  directly into columns as hits occur.
+- Update to pbdems2 0.4.5 to reuse decoded field paths and skip groups of
+  unrequested integer array elements during replay.
 - Fetch and verify win probability releases with `boon models` and
   `boon.models`. Scoring and plotting accept replay GLM tags and local
   JSON files. Both existing GLMs remain bundled.

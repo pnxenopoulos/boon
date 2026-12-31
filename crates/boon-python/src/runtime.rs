@@ -1,5 +1,7 @@
 use crate::*;
 
+type OrderedPass<'a> = dyn FnMut(&boon_parser::Parser) -> boon_parser::Result<()> + 'a;
+
 impl Demo {
     /// Load and cache the post-match summary frames on first access.
     pub(super) fn ensure_summary(&mut self, py: Python<'_>) -> PyResult<()> {
@@ -417,7 +419,9 @@ impl Demo {
         if !wants.any() {
             return Ok((pt, wt, tr));
         }
-        let (players, world, troopers) = self.decode_snapshots(wants, pred, direct)?;
+        let segments = parallel_segments();
+        let (players, world, troopers) =
+            self.decode_snapshots(wants, pred, direct, segments, segments)?;
         Ok((pt.or(players), wt.or(world), tr.or(troopers)))
     }
 
@@ -426,8 +430,9 @@ impl Demo {
         wants: SnapWants,
         pred: &TickPredicate,
         direct: bool,
+        segments: usize,
+        workers: usize,
     ) -> PyResult<SnapshotFrames> {
-        let workers = parallel_segments();
         let read = |wants: SnapWants, segments, workers| {
             if !wants.any() {
                 return Ok((None, None, None));
@@ -438,9 +443,9 @@ impl Demo {
             self.build_snapshots_parallel(wants, pred, segments, workers)
         };
         if !wants.troopers {
-            return read(wants, workers, workers);
+            return read(wants, segments, workers);
         }
-        if workers == 1 {
+        if segments == 1 {
             return self.build_snapshots_parallel(wants, pred, 1, 1);
         }
 
@@ -454,9 +459,9 @@ impl Demo {
         let player_segments = if direct {
             1
         } else if wants.player_ticks && matches!(pred, TickPredicate::Set { .. }) {
-            workers - (workers / 3).max(1)
+            segments - (segments / 3).max(1)
         } else {
-            workers - workers / 2
+            segments - segments / 2
         };
         // Keep the same player restart points. A different keyframe can omit live entities.
         let player_workers = if wants.player_ticks
@@ -466,7 +471,7 @@ impl Demo {
         {
             player_segments.min(workers.div_ceil(2))
         } else {
-            player_segments
+            player_segments.min(workers - 1)
         };
         std::thread::scope(|scope| {
             let tr = scope.spawn(|| self.trooper_snapshots(pred, workers - player_workers));
@@ -566,10 +571,14 @@ impl Demo {
         let collect = |ranges: &[(Option<usize>, i32)]| -> PyResult<SegSnap> {
             let mut cols = SegSnap::default();
             for &(start, end_tick) in ranges {
+                let mut slots = PlayerSlots::default();
                 query
                     .decode_segment(start, end_tick, &filter, |ctx| {
+                        if wants.player_ticks {
+                            slots.advance(ctx, &keys.ammo);
+                        }
                         if pred.matches(ctx.tick()) {
-                            cols.collect_tick(ctx, &keys, wants);
+                            cols.collect_tick(ctx, &keys, wants, &slots);
                         }
                     })
                     .map_err(to_py_err)?;
@@ -659,7 +668,11 @@ impl Demo {
                     wk: WkKeys::resolve(&ctx),
                     tk: TkKeys::resolve(&ctx),
                 };
-                cols.collect_tick(&ctx, &keys, wants);
+                let mut slots = PlayerSlots::default();
+                if wants.player_ticks {
+                    slots.advance(&ctx, &keys.ammo);
+                }
+                cols.collect_tick(&ctx, &keys, wants, &slots);
             }
             Ok(cols)
         };
@@ -680,21 +693,56 @@ impl Demo {
         collect()?.into_frames(wants, barriers.as_deref())
     }
 
-    /// Populate the caches for the requested snapshot datasets that aren't already loaded.
-    pub(super) fn ensure_snapshots(&mut self, mut wants: SnapWants) -> PyResult<()> {
-        if self.cached_datasets[Dataset::PlayerTicks].is_some() {
-            wants.player_ticks = false;
+    /// Overlap independent readers. Keep the event pass continuous and preserve
+    /// player keyframe boundaries even when other readers borrow workers.
+    pub(super) fn run_passes(
+        &mut self,
+        wants: SnapWants,
+        ziplines: bool,
+        replay: Option<&mut OrderedPass<'_>>,
+    ) -> PyResult<()> {
+        if !wants.any() && !ziplines {
+            return replay.map_or(Ok(()), |run| run(&self.parser).map_err(to_py_err));
         }
-        if self.cached_datasets[Dataset::WorldTicks].is_some() {
-            wants.world_ticks = false;
+        let segments = parallel_segments();
+        // The parallel snapshot path needs one reader for players/world and
+        // one for troopers. With a smaller budget, run the passes in turn.
+        let readers =
+            usize::from(wants.player_ticks || wants.world_ticks) + usize::from(wants.troopers);
+        let overlap = readers > 0 && replay.is_some() && segments > readers;
+        let busy = if readers == 0 {
+            usize::from(replay.is_some())
+        } else {
+            readers + usize::from(overlap)
+        };
+        let parallel_zip = ziplines && busy > 0 && segments > busy;
+        let demo = &*self;
+        let ((pt, wt, tr), zip) = std::thread::scope(|scope| -> PyResult<_> {
+            let zip = parallel_zip.then(|| scope.spawn(|| demo.zipline_frames()));
+            let snapshots = || {
+                let workers = segments - usize::from(overlap) - usize::from(parallel_zip);
+                demo.decode_snapshots(wants, &TickPredicate::All, false, segments, workers)
+            };
+            let frames = overlap.then(|| scope.spawn(snapshots));
+            if let Some(run) = replay {
+                run(&demo.parser).map_err(to_py_err)?;
+            }
+            let frames = match frames {
+                Some(task) => task.join().expect("snapshot thread panicked")?,
+                None if wants.any() => snapshots()?,
+                None => (None, None, None),
+            };
+            let zip = match zip {
+                Some(task) => Some(task.join().expect("zipline thread panicked")?),
+                None if ziplines => Some(demo.zipline_frames()?),
+                None => None,
+            };
+            Ok((frames, zip))
+        })?;
+        if let Some((nodes, changes)) = zip {
+            self.cached_datasets[Dataset::ZiplineNodes] = Some(nodes);
+            self.cached_datasets[Dataset::ZiplineChanges] = Some(changes);
         }
-        if self.cached_datasets[Dataset::Troopers].is_some() {
-            wants.troopers = false;
-        }
-        if !wants.any() {
-            return Ok(());
-        }
-        let (pt, wt, tr) = self.decode_snapshots(wants, &TickPredicate::All, false)?;
         if let Some(df) = pt {
             self.cached_datasets[Dataset::PlayerTicks] = Some(df);
         }
