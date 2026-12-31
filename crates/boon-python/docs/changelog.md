@@ -5,7 +5,7 @@ In [pull request titles](https://github.com/pnxenopoulos/boon/blob/main/CONTRIBU
 An exclamation mark in a title such as `feat(python)!: rename a column` signals
 a breaking change.
 
-## Unreleased
+## 0.22.0
 
 - Update `boon-proto` to `0.7.11368517+6965` for Deadlock build 6965.
   Rust callers using struct literals may need to supply the new `alternate`
