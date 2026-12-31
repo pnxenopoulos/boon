@@ -207,18 +207,30 @@ impl ModifierClock {
     }
 
     fn time_from_entities(&self, entities: &EntityContainer, interval: f32) -> Option<f32> {
-        // Spectator tick bases can be ahead of the active players.
-        let simulation_time = entities
+        let controllers = entities
             .iter()
             .filter(|(_, e)| e.class_name.as_ref() == "CCitadelPlayerController")
-            .filter(|(_, e)| {
+            .map(|(_, e)| e);
+        self.time_from_controllers(entities, interval, controllers)
+    }
+
+    /// As in [Self::game_time], using an existing index of all player controllers.
+    pub fn time_from_controllers<'a>(
+        &self,
+        entities: &EntityContainer,
+        interval: f32,
+        controllers: impl Iterator<Item = &'a crate::Entity>,
+    ) -> Option<f32> {
+        // Spectator tick bases can be ahead of the active players.
+        let simulation_time = controllers
+            .filter(|e| {
                 [self.hero_pawn, self.pawn].into_iter().any(|key| {
                     e.get_handle(key)
                         .and_then(|handle| entities.get_by_handle(handle))
                         .is_some_and(|pawn| pawn.class_name.as_ref() == "CCitadelPlayerPawn")
                 })
             })
-            .filter_map(|(_, e)| u32::try_from(e.get_u64(self.tick_base)?).ok())
+            .filter_map(|e| u32::try_from(e.get_u64(self.tick_base)?).ok())
             .max()? as f32
             * interval;
         let (_, rules) = entities

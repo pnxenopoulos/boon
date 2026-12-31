@@ -26,9 +26,9 @@ impl Demo {
     ///     InvalidDemoError: Requested replay state cannot be decoded.
     ///
     /// Notes:
-    ///     Compatible events and world ticks can share a replay pass. Player
-    ///     and trooper snapshots use parallel segments. Zipline tables share
-    ///     a cached history. Previously loaded frames are reused.
+    ///     Events are read in match order. Independent snapshot and zipline
+    ///     readers can run alongside them. Set BOON_TICK_SEGMENTS=1 to use
+    ///     sequential playback. Previously loaded frames are reused.
     ///
     /// Examples:
     ///     >>> from boon import Demo
@@ -54,11 +54,6 @@ impl Demo {
             ));
         }
 
-        if datasets.contains(&Dataset::ZiplineNodes) || datasets.contains(&Dataset::ZiplineChanges)
-        {
-            py.detach(|| self.ensure_zipline_frames())?;
-        }
-
         let mut pending = [false; Dataset::ALL.len()];
         let mut request = |dataset: Dataset| {
             pending[dataset as usize] = self.cached_datasets[dataset].is_none();
@@ -82,11 +77,13 @@ impl Demo {
             }
         }
 
-        let mut take_snapshot = |dataset: Dataset| std::mem::take(&mut pending[dataset as usize]);
+        let mut take = |dataset: Dataset| std::mem::take(&mut pending[dataset as usize]);
+        // Both zipline tables come from one history.
+        let ziplines = take(Dataset::ZiplineNodes) | take(Dataset::ZiplineChanges);
         let mut snapshots = SnapWants {
-            player_ticks: take_snapshot(Dataset::PlayerTicks),
-            world_ticks: take_snapshot(Dataset::WorldTicks),
-            troopers: take_snapshot(Dataset::Troopers),
+            player_ticks: take(Dataset::PlayerTicks),
+            world_ticks: take(Dataset::WorldTicks),
+            troopers: take(Dataset::Troopers),
         };
         // If world state is the only missing snapshot, collect it in the
         // pending serial pass. Otherwise keep the parallel snapshot group.
@@ -147,11 +144,8 @@ impl Demo {
             .transpose()
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
 
-        if snapshots.any() {
-            py.detach(|| self.ensure_snapshots(snapshots))?;
-        }
         if !pending.contains(&true) {
-            return Ok(());
+            return py.detach(|| self.run_passes(snapshots, ziplines, None));
         }
 
         let game_directory = if load_item_purchases {
@@ -294,52 +288,72 @@ impl Demo {
         }
         let class_filter: std::collections::HashSet<&str> = class_names.into_iter().collect();
 
-        // Lifetime and urn readers need additional pawn/ability state. Keep full
-        // fields for those mixed requests until their dependencies are audited.
+        // Repeated class entries union the fields required by each reader.
         let mut properties: Vec<(&str, &[&str])> = Vec::new();
         if load_world && !needs_rules {
             properties.push(("CCitadelGameRulesProxy", &WkKeys::PATHS));
         }
-        if !load_active_modifiers && !load_urn {
-            if load_abilities
-                || load_kills
-                || load_damage
-                || load_ability_ticks
-                || track_melee
-                || load_ability_usages
-            {
-                properties.push(("CCitadelPlayerPawn", PAWN_HERO_PROPERTIES));
-            }
-            if track_melee {
-                properties.push((MELEE_CLASS, &MELEE_PROPERTIES));
-            }
-            properties.extend(
-                usage_classes
-                    .iter()
-                    .map(|name| (name.as_str(), USAGE_PROPERTIES.as_slice())),
-            );
-            if load_ability_ticks {
-                properties.extend(
-                    ability_class_names
-                        .iter()
-                        .map(|name| (name.as_str(), ABILITY_PROPERTIES.as_slice())),
-                );
-            }
+        if class_filter.contains("CCitadelPlayerPawn") {
+            let pawn = if load_urn {
+                &POSITION_PAWN_PATHS[..]
+            } else {
+                PAWN_HERO_PROPERTIES
+            };
+            properties.push(("CCitadelPlayerPawn", pawn));
         }
+        if read_modifiers {
+            properties.push((
+                "CCitadelPlayerPawn",
+                &boon_parser::player_states::MASK_PATHS,
+            ));
+            properties.push((
+                "CCitadelPlayerController",
+                &["m_nTickBase", "m_hHeroPawn", "m_hPawn"],
+            ));
+        }
+        if load_ability_upgrades || load_item_purchases || load_chat {
+            properties.push((
+                "CCitadelPlayerController",
+                &[
+                    "m_steamID",
+                    "m_PlayerDataGlobal.m_nHeroID",
+                    "m_PlayerDataGlobal.m_vecAbilityUpgradeState",
+                ],
+            ));
+        }
+        if load_stat_modifier_events {
+            properties.push((
+                "CCitadelPlayerController",
+                &[
+                    "m_PlayerDataGlobal.m_nHeroID",
+                    "m_PlayerDataGlobal.m_vecStatViewerModifierValues",
+                ],
+            ));
+        }
+        if track_melee {
+            properties.push((MELEE_CLASS, &MELEE_PROPERTIES));
+        }
+        properties.extend(
+            usage_classes
+                .iter()
+                .map(|name| (name.as_str(), USAGE_PROPERTIES.as_slice())),
+        );
+        // Modifier lifetimes only need the presence and serial of ability entities.
+        let ability_fields = if load_ability_ticks {
+            ABILITY_PROPERTIES.as_slice()
+        } else {
+            &[]
+        };
+        properties.extend(
+            ability_class_names
+                .iter()
+                .map(|name| (name.as_str(), ability_fields)),
+        );
 
         // ── Kill / damage event collection ──
-        struct RawEvent<T> {
-            tick: i32,
-            message: Result<T, prost::DecodeError>,
-        }
-        let mut raw_kill_events: Vec<RawEvent<boon_proto::proto::CCitadelUserMsgHeroKilled>> =
-            Vec::new();
-        struct RawDamageEvent {
-            event: RawEvent<boon_proto::proto::CCitadelUserMessageDamage>,
-            victim_hero_id: i64,
-            attacker_hero_id: i64,
-        }
-        let mut raw_damage_events = Vec::new();
+        let mut raw_kill_events = Vec::new();
+        let mut damage_cols = columns::Damage::default();
+        let mut damage_decode_error = None;
         let mut entity_to_hero: HashMap<i32, i64> = HashMap::new();
         let mut entity_to_hero_built = false;
         let mut found_game_over: Option<(i32, i32)> = None;
@@ -349,6 +363,7 @@ impl Demo {
         // For clock-only consumers retain just the paused tick numbers.
         let mut pauses = (needs_rules
             && !load_world
+            && !snapshots.world_ticks
             && self.paused_ticks.is_none()
             && self.cached_datasets[Dataset::WorldTicks].is_none())
         .then(Vec::new);
@@ -401,7 +416,6 @@ impl Demo {
             boon_parser::entity::EntityId,
             (i32, SinnersSacrificeState),
         > = HashMap::new();
-        let mut sn_damage_decode_error: Option<String> = None;
 
         // Change detection: (controller_entity_index, eValType) → previous summed value
         let mut sm_prev: HashMap<(i32, u32), f32> = HashMap::new();
@@ -416,6 +430,8 @@ impl Demo {
         let mut sbr_round_counter: i32 = 0;
 
         let mut rifts = RiftTracker::default();
+        let mut spawners = EntitySlots::default();
+        let mut controllers = EntitySlots::default();
 
         // The shared tracker supplies the effective lifecycle. Cache identity
         // for removals after the owner entity disappears or changes hero.
@@ -856,7 +872,10 @@ impl Demo {
                     }
                 }
 
-                if load_rift && let Some(row) = rifts.update($ctx) {
+                if load_rift {
+                    spawners.advance($ctx, |class| class == "CCitadelItemKothSpawner");
+                }
+                if load_rift && let Some(row) = rifts.update_from_spawners($ctx, spawners.iter($ctx).map(|e| e.index)) {
                     rift_cols.rift_num.push(row.rift_num);
                     rift_cols.announce_tick.push(row.announce_tick);
                     rift_cols.active_tick.push(row.active_tick);
@@ -869,7 +888,7 @@ impl Demo {
                     rift_cols.z.push(row.z);
                 }
 
-                // ── Build entity_to_hero map (for kills/damage/mid_boss resolution) ──
+                // ── Track the last known hero for kills, abilities and Sinner hits ──
                 //
                 // A pawn's m_spawnedHero.m_nHeroID reads a pre-lock placeholder during the
                 // intro (on some demos Bebop shows as hero 66, Billy as 27) and only settles
@@ -878,7 +897,7 @@ impl Demo {
                 // pawns attributed to the wrong hero and never appeared under the real one.
                 // Do the full scan once, then refresh the pawns touched each tick so the
                 // settled hero id wins.
-                if load_abilities || load_kills || load_damage || load_sinners_sacrifice || load_mid_boss || load_active_modifiers || load_urn || load_ability_ticks {
+                if load_abilities || load_kills || load_sinners_sacrifice {
                     if !entity_to_hero_built {
                         for (idx, entity) in $ctx.entities().iter() {
                             if entity.class_name.as_ref() == "CCitadelPlayerPawn" {
@@ -1045,7 +1064,8 @@ impl Demo {
 
                 // ── Collect active_modifiers (effective, duration-aware state) ──
                 let modifier_time = if read_modifiers {
-                    modifier_clock.game_time($ctx)
+                    controllers.advance($ctx, |class| class == "CCitadelPlayerController");
+                    modifier_clock.time_from_controllers($ctx.entities(), $ctx.tick_interval(), controllers.iter($ctx))
                 } else { None };
                 let modifier_changes = if read_modifiers {
                     am_state.update($ctx, modifier_time)
@@ -1478,109 +1498,80 @@ impl Demo {
         }
 
         // ── Run the parse pass ──
-        if !event_types.is_empty() {
-            py.detach(|| {
-                self.parser.query(&properties)?.run_to_end(
+        py.detach(|| {
+            let mut replay = |parser: &boon_parser::Parser| {
+                parser.query(&properties)?.run_to_end(
                     &class_filter,
-                    Some(&event_types),
+                    (!event_types.is_empty()).then_some(&event_types),
                     |ctx, events| {
                         collect_entity_data!(ctx);
 
                         for event in events {
                             if load_kills && event.msg_type == Msg::KEUserMsgHeroKilled as u32 {
-                                raw_kill_events.push(RawEvent {
-                                    tick: event.tick,
-                                    message: boon_proto::proto::CCitadelUserMsgHeroKilled::decode(
+                                raw_kill_events.push((
+                                    event.tick,
+                                    boon_proto::proto::CCitadelUserMsgHeroKilled::decode(
                                         event.payload.as_slice(),
                                     ),
-                                });
+                                ));
                             }
                             if (load_damage || load_sinners_sacrifice)
                                 && event.msg_type == Msg::KEUserMsgDamage as u32
                             {
                                 // Decode once even when both the generic damage
                                 // and Sinner's Sacrifice datasets are requested.
-                                let message = boon_proto::proto::CCitadelUserMessageDamage::decode(
+                                let msg = match boon_proto::proto::CCitadelUserMessageDamage::decode(
                                     event.payload.as_slice(),
-                                );
-
+                                ) {
+                                    Ok(msg) => msg,
+                                    Err(error) => {
+                                        damage_decode_error.get_or_insert(error);
+                                        continue;
+                                    }
+                                };
                                 if load_sinners_sacrifice {
-                                    match &message {
-                                        Ok(msg) => {
-                                            let victim_index = msg.entindex_victim.unwrap_or(-1);
-                                            let current_id = ctx
-                                                .entities()
-                                                .get(victim_index)
-                                                .filter(|entity| {
-                                                    is_sinners_sacrifice(entity.class_name.as_ref())
-                                                })
-                                                .map(|entity| {
-                                                    boon_parser::entity::EntityId::new(
-                                                        entity.index,
-                                                        entity.serial,
-                                                    )
-                                                });
-                                            let victim_id = current_id.or_else(|| {
-                                                sn_live
-                                                    .keys()
-                                                    .find(|id| id.index == victim_index)
-                                                    .copied()
-                                            });
+                                    let victim_index = msg.entindex_victim.unwrap_or(-1);
+                                    let current_id = ctx
+                                        .entities()
+                                        .get(victim_index)
+                                        .filter(|entity| {
+                                            is_sinners_sacrifice(entity.class_name.as_ref())
+                                        })
+                                        .map(|entity| {
+                                            boon_parser::entity::EntityId::new(
+                                                entity.index,
+                                                entity.serial,
+                                            )
+                                        });
+                                    let victim_id = current_id.or_else(|| {
+                                        sn_live
+                                            .keys()
+                                            .find(|id| id.index == victim_index)
+                                            .copied()
+                                    });
 
-                                            if let Some(id) = victim_id
-                                                && let Some(state) = sn_live.get(&id).copied()
-                                            {
-                                                let attacker_hero_id = entity_to_hero
-                                                    .get(&msg.entindex_attacker.unwrap_or(-1))
-                                                    .copied()
-                                                    .unwrap_or(0);
-                                                push_sinner_event!(
-                                                    event.tick,
-                                                    "hit",
-                                                    id,
-                                                    attacker_hero_id,
-                                                    msg.damage.unwrap_or(0),
-                                                    state
-                                                );
-                                                if sn_pending_tick == Some(event.tick) {
-                                                    sn_pending_hits.remove(&id);
-                                                }
-                                            }
-                                        }
-                                        Err(error) => {
-                                            if sn_damage_decode_error.is_none() {
-                                                sn_damage_decode_error = Some(error.to_string());
-                                            }
+                                    if let Some(id) = victim_id
+                                        && let Some(state) = sn_live.get(&id).copied()
+                                    {
+                                        let attacker_hero_id = entity_to_hero
+                                            .get(&msg.entindex_attacker.unwrap_or(-1))
+                                            .copied()
+                                            .unwrap_or(0);
+                                        push_sinner_event!(
+                                            event.tick,
+                                            "hit",
+                                            id,
+                                            attacker_hero_id,
+                                            msg.damage.unwrap_or(0),
+                                            state
+                                        );
+                                        if sn_pending_tick == Some(event.tick) {
+                                            sn_pending_hits.remove(&id);
                                         }
                                     }
                                 }
-
                                 if load_damage {
-                                    // Capture hero identity at the event tick, before a
-                                    // later hero swap or entity-index reuse can change it.
-                                    let hero_id = |index: Option<i32>| {
-                                        index
-                                            .and_then(|index| ctx.entities().get(index))
-                                            .filter(|entity| {
-                                                entity.class_name.as_ref() == "CCitadelPlayerPawn"
-                                            })
-                                            .map_or(0, |entity| entity.get_i64(pk_hero_id))
-                                    };
-                                    let (victim_hero_id, attacker_hero_id) =
-                                        message.as_ref().map_or((0, 0), |msg| {
-                                            (
-                                                hero_id(msg.entindex_victim),
-                                                hero_id(msg.entindex_attacker),
-                                            )
-                                        });
-                                    raw_damage_events.push(RawDamageEvent {
-                                        event: RawEvent {
-                                            tick: event.tick,
-                                            message,
-                                        },
-                                        victim_hero_id,
-                                        attacker_hero_id,
-                                    });
+                                    damage_cols.push(event.tick, &msg, ctx.entities(), pk_hero_id);
                                 }
                             }
                             if found_game_over.is_none()
@@ -1749,26 +1740,23 @@ impl Demo {
                         }
                     },
                 )
-            })
-            .map_err(to_py_err)?;
-        } else {
-            py.detach(|| {
-                self.parser
-                    .query(&properties)?
-                    .run_to_end(&class_filter, None, |ctx, _| {
-                        collect_entity_data!(ctx);
-                    })
-            })
-            .map_err(to_py_err)?;
-        }
+            };
+            self.run_passes(snapshots, ziplines, Some(&mut replay))
+        })?;
 
         if load_sinners_sacrifice {
             flush_pending_sinner_hits!();
-            if let Some(error) = sn_damage_decode_error {
+        }
+        let check_damage = || {
+            if let Some(error) = &damage_decode_error {
                 return Err(DemoMessageError::new_err(format!(
                     "Failed to decode Damage event: {error}"
                 )));
             }
+            Ok(())
+        };
+        if load_sinners_sacrifice {
+            check_damage()?;
         }
 
         if load_world {
@@ -1817,12 +1805,12 @@ impl Demo {
             let n = raw_kill_events.len();
             let mut kills_cols = columns::Kills::with_capacity(n);
 
-            for raw in &raw_kill_events {
-                let msg = raw.message.as_ref().map_err(|e| {
+            for (tick, message) in raw_kill_events {
+                let msg = message.map_err(|e| {
                     DemoMessageError::new_err(format!("Failed to decode HeroKilled event: {e}"))
                 })?;
 
-                kills_cols.tick.push(raw.tick);
+                kills_cols.tick.push(tick);
                 kills_cols.victim_hero_id.push(
                     entity_to_hero
                         .get(&msg.entindex_victim.unwrap_or(-1))
@@ -1848,48 +1836,7 @@ impl Demo {
         }
 
         if load_damage {
-            // Build damage rows with the hero identities captured at each event.
-            let n = raw_damage_events.len();
-            let mut damage_cols = columns::Damage::with_capacity(n);
-
-            for raw in &raw_damage_events {
-                let msg = raw.event.message.as_ref().map_err(|e| {
-                    DemoMessageError::new_err(format!("Failed to decode Damage event: {e}"))
-                })?;
-
-                damage_cols.tick.push(raw.event.tick);
-                damage_cols.damage.push(msg.damage.unwrap_or(0));
-                damage_cols.pre_damage.push(msg.pre_damage.unwrap_or(0.0));
-                damage_cols
-                    .victim_entity_id
-                    .push(msg.entindex_victim.unwrap_or(-1));
-                damage_cols.victim_hero_id.push(raw.victim_hero_id);
-                damage_cols.attacker_hero_id.push(raw.attacker_hero_id);
-                damage_cols
-                    .victim_health_new
-                    .push(msg.victim_health_new.unwrap_or(0));
-                damage_cols.hitgroup_id.push(msg.hitgroup_id.unwrap_or(0));
-                damage_cols.crit_damage.push(msg.crit_damage.unwrap_or(0.0));
-                damage_cols
-                    .attacker_class
-                    .push(msg.attacker_class.unwrap_or(0));
-                damage_cols.victim_class.push(msg.victim_class.unwrap_or(0));
-                let ability_id = msg.ability_id.unwrap_or(0);
-                let citadel_type = msg.citadel_type.unwrap_or(0);
-                let damage_flags = msg.flags.unwrap_or(0);
-                let (is_melee, melee_type) = classify_melee_damage(citadel_type, damage_flags);
-                damage_cols.ability_id.push(ability_id);
-                damage_cols.damage_type.push(msg.r#type.unwrap_or(0));
-                damage_cols.citadel_type.push(citadel_type);
-                damage_cols.damage_flags.push(damage_flags);
-                damage_cols.is_melee.push(is_melee);
-                damage_cols.melee_type.push(melee_type);
-                damage_cols.damage_absorbed.push(msg.damage_absorbed);
-                damage_cols.victim_shield_new.push(msg.victim_shield_new);
-                damage_cols.victim_shield_max.push(msg.victim_shield_max);
-                damage_cols.server_tick.push(msg.server_tick);
-            }
-
+            check_damage()?;
             damage_cols.store(&mut self.cached_datasets)?;
         }
 

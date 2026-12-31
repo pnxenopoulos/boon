@@ -81,12 +81,24 @@ impl RiftTracker {
 
     /// Observe one completed tick and return a row when a live Rift closes.
     pub fn update(&mut self, ctx: &Context) -> Option<Rift> {
-        for (index, entity) in ctx.entities().iter() {
-            if entity.class_name.as_ref() == "CCitadelItemKothSpawner" {
-                self.next_spawners.insert(index);
-                if !self.spawners.contains(&index) && self.current.is_none() {
-                    self.pending_announce = Some(ctx.tick());
-                }
+        let spawners = ctx
+            .entities()
+            .iter()
+            .filter(|(_, e)| e.class_name.as_ref() == "CCitadelItemKothSpawner")
+            .map(|(i, _)| i);
+        self.update_from_spawners(ctx, spawners)
+    }
+
+    /// Observe a tick using the current slots of all Koth spawners.
+    pub fn update_from_spawners(
+        &mut self,
+        ctx: &Context,
+        spawners: impl Iterator<Item = i32>,
+    ) -> Option<Rift> {
+        for index in spawners {
+            self.next_spawners.insert(index);
+            if !self.spawners.contains(&index) && self.current.is_none() {
+                self.pending_announce = Some(ctx.tick());
             }
         }
         std::mem::swap(&mut self.spawners, &mut self.next_spawners);

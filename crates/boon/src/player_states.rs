@@ -164,7 +164,8 @@ impl PlayerStateQuery {
     }
 }
 
-const MASK_PATHS: [&str; 3] = [
+/// Pawn state masks used to detect the end of modifier applications.
+pub const MASK_PATHS: [&str; 3] = [
     "m_pModifierProp.m_bvEnabledPredictedStateMask",
     "m_pModifierProp.m_bvEnabledStateMask",
     "m_pModifierProp.m_bvDisabledStateMask",

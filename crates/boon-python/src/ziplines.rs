@@ -16,12 +16,7 @@ impl Demo {
             .expect("zipline history initialized"))
     }
 
-    pub(super) fn ensure_zipline_frames(&mut self) -> PyResult<()> {
-        if self.cached_datasets[Dataset::ZiplineNodes].is_some()
-            && self.cached_datasets[Dataset::ZiplineChanges].is_some()
-        {
-            return Ok(());
-        }
+    pub(super) fn zipline_frames(&self) -> PyResult<(DataFrame, DataFrame)> {
         let history = self.zipline_history()?;
         let mut nodes = NodeColumns::default();
         for node in history.nodes() {
@@ -54,9 +49,7 @@ impl Demo {
             ),
         ])
         .map_err(frame_error)?;
-        self.cached_datasets[Dataset::ZiplineNodes] = Some(node_frame);
-        self.cached_datasets[Dataset::ZiplineChanges] = Some(changes_frame);
-        Ok(())
+        Ok((node_frame, changes_frame))
     }
 
     pub(super) fn zipline_snapshot_frame(&self, predicate: &TickPredicate) -> PyResult<DataFrame> {

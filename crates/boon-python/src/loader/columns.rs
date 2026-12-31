@@ -210,3 +210,49 @@ columns! {
         z: f32,
     };
 }
+
+impl Damage {
+    /// Resolve hero identities before a swap or slot reuse. Keep only the
+    /// requested columns instead of retaining the whole protobuf per hit.
+    pub(super) fn push(
+        &mut self,
+        tick: i32,
+        msg: &boon_proto::proto::CCitadelUserMessageDamage,
+        entities: &boon_parser::EntityContainer,
+        hero_key: Option<u64>,
+    ) {
+        let hero_id = |index: Option<i32>| {
+            index
+                .and_then(|index| entities.get(index))
+                .filter(|entity| entity.class_name.as_ref() == "CCitadelPlayerPawn")
+                .map_or(0, |entity| entity.get_i64(hero_key))
+        };
+        self.tick.push(tick);
+        self.damage.push(msg.damage.unwrap_or(0));
+        self.pre_damage.push(msg.pre_damage.unwrap_or(0.0));
+        self.victim_entity_id
+            .push(msg.entindex_victim.unwrap_or(-1));
+        self.victim_hero_id.push(hero_id(msg.entindex_victim));
+        self.attacker_hero_id.push(hero_id(msg.entindex_attacker));
+        self.victim_health_new
+            .push(msg.victim_health_new.unwrap_or(0));
+        self.hitgroup_id.push(msg.hitgroup_id.unwrap_or(0));
+        self.crit_damage.push(msg.crit_damage.unwrap_or(0.0));
+        self.attacker_class.push(msg.attacker_class.unwrap_or(0));
+        self.victim_class.push(msg.victim_class.unwrap_or(0));
+        let ability_id = msg.ability_id.unwrap_or(0);
+        let citadel_type = msg.citadel_type.unwrap_or(0);
+        let damage_flags = msg.flags.unwrap_or(0);
+        let (is_melee, melee_type) = classify_melee_damage(citadel_type, damage_flags);
+        self.ability_id.push(ability_id);
+        self.damage_type.push(msg.r#type.unwrap_or(0));
+        self.citadel_type.push(citadel_type);
+        self.damage_flags.push(damage_flags);
+        self.is_melee.push(is_melee);
+        self.melee_type.push(melee_type);
+        self.damage_absorbed.push(msg.damage_absorbed);
+        self.victim_shield_new.push(msg.victim_shield_new);
+        self.victim_shield_max.push(msg.victim_shield_max);
+        self.server_tick.push(msg.server_tick);
+    }
+}
