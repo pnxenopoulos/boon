@@ -8500,6 +8500,10 @@ pub mod c_msg_match_meta_data_contents {
         KEItemCultistSacrifice = 11,
         KEBreakable = 12,
         KEItemGooseEgg = 13,
+        KEItemScroogesLedger = 14,
+        KEItemCharityKettle = 15,
+        KEItemSixGeeseALaying = 16,
+        KEItemNaughtyList = 17,
     }
     impl EGoldSource {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -8521,6 +8525,10 @@ pub mod c_msg_match_meta_data_contents {
                 Self::KEItemCultistSacrifice => "k_eItemCultistSacrifice",
                 Self::KEBreakable => "k_eBreakable",
                 Self::KEItemGooseEgg => "k_eItemGooseEgg",
+                Self::KEItemScroogesLedger => "k_eItemScroogesLedger",
+                Self::KEItemCharityKettle => "k_eItemCharityKettle",
+                Self::KEItemSixGeeseALaying => "k_eItemSixGeeseALaying",
+                Self::KEItemNaughtyList => "k_eItemNaughtyList",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -8539,6 +8547,10 @@ pub mod c_msg_match_meta_data_contents {
                 "k_eItemCultistSacrifice" => Some(Self::KEItemCultistSacrifice),
                 "k_eBreakable" => Some(Self::KEBreakable),
                 "k_eItemGooseEgg" => Some(Self::KEItemGooseEgg),
+                "k_eItemScroogesLedger" => Some(Self::KEItemScroogesLedger),
+                "k_eItemCharityKettle" => Some(Self::KEItemCharityKettle),
+                "k_eItemSixGeeseALaying" => Some(Self::KEItemSixGeeseALaying),
+                "k_eItemNaughtyList" => Some(Self::KEItemNaughtyList),
                 _ => None,
             }
         }
@@ -10457,6 +10469,8 @@ pub struct CCitadelClientMsgPlayerTyping {
 pub struct CCitadelClientMsgHideoutInteract {
     #[prost(uint32, optional, tag = "1", default = "16777215")]
     pub interactable_entity: ::core::option::Option<u32>,
+    #[prost(bool, optional, tag = "2")]
+    pub alternate: ::core::option::Option<bool>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -16315,6 +16329,15 @@ pub mod c_msg_survey_question {
         KEHeroCarry = 8,
         KEHeroDisable = 9,
         KEHeroUtility = 10,
+        KEChristmasBrokerRanked = 11,
+        KEChristmasBrokerNormal = 12,
+        KEChristmasBrokerBrawl = 13,
+        KESimpleEventsRanked = 14,
+        KESimpleEventsNormal = 15,
+        KESimpleEventsBrawl = 16,
+        KEChristmasFunRanked = 17,
+        KEChristmasFunNormal = 18,
+        KEChristmasFunBrawl = 19,
     }
     impl EQuestionType {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -16334,6 +16357,15 @@ pub mod c_msg_survey_question {
                 Self::KEHeroCarry => "k_eHeroCarry",
                 Self::KEHeroDisable => "k_eHeroDisable",
                 Self::KEHeroUtility => "k_eHeroUtility",
+                Self::KEChristmasBrokerRanked => "k_eChristmasBrokerRanked",
+                Self::KEChristmasBrokerNormal => "k_eChristmasBrokerNormal",
+                Self::KEChristmasBrokerBrawl => "k_eChristmasBrokerBrawl",
+                Self::KESimpleEventsRanked => "k_eSimpleEventsRanked",
+                Self::KESimpleEventsNormal => "k_eSimpleEventsNormal",
+                Self::KESimpleEventsBrawl => "k_eSimpleEventsBrawl",
+                Self::KEChristmasFunRanked => "k_eChristmasFunRanked",
+                Self::KEChristmasFunNormal => "k_eChristmasFunNormal",
+                Self::KEChristmasFunBrawl => "k_eChristmasFunBrawl",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -16350,6 +16382,15 @@ pub mod c_msg_survey_question {
                 "k_eHeroCarry" => Some(Self::KEHeroCarry),
                 "k_eHeroDisable" => Some(Self::KEHeroDisable),
                 "k_eHeroUtility" => Some(Self::KEHeroUtility),
+                "k_eChristmasBrokerRanked" => Some(Self::KEChristmasBrokerRanked),
+                "k_eChristmasBrokerNormal" => Some(Self::KEChristmasBrokerNormal),
+                "k_eChristmasBrokerBrawl" => Some(Self::KEChristmasBrokerBrawl),
+                "k_eSimpleEventsRanked" => Some(Self::KESimpleEventsRanked),
+                "k_eSimpleEventsNormal" => Some(Self::KESimpleEventsNormal),
+                "k_eSimpleEventsBrawl" => Some(Self::KESimpleEventsBrawl),
+                "k_eChristmasFunRanked" => Some(Self::KEChristmasFunRanked),
+                "k_eChristmasFunNormal" => Some(Self::KEChristmasFunNormal),
+                "k_eChristmasFunBrawl" => Some(Self::KEChristmasFunBrawl),
                 _ => None,
             }
         }
@@ -16365,6 +16406,13 @@ pub struct CMsgClientToGcGetSurveyQuestion {
         default = "KEInvalid"
     )]
     pub dev_force_new_question_type: ::core::option::Option<i32>,
+    #[prost(
+        enumeration = "ESurveyQuestionContext",
+        optional,
+        tag = "2",
+        default = "KESurveyQuestionContextInvalid"
+    )]
+    pub context: ::core::option::Option<i32>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -16438,6 +16486,13 @@ pub struct CMsgClientToGcSubmitSurvey {
         default = "KEInvalid"
     )]
     pub dev_force_new_question_type: ::core::option::Option<i32>,
+    #[prost(
+        enumeration = "ESurveyQuestionContext",
+        optional,
+        tag = "5",
+        default = "KESurveyQuestionContextInvalid"
+    )]
+    pub context: ::core::option::Option<i32>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -19188,6 +19243,47 @@ impl ECommendType {
             "k_eFriendly" => Some(Self::KEFriendly),
             "k_eTeamwork" => Some(Self::KETeamwork),
             "k_eSkilled" => Some(Self::KESkilled),
+            _ => None,
+        }
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ESurveyQuestionContext {
+    KESurveyQuestionContextInvalid = 0,
+    KESurveyQuestionContextNormalMm = 1,
+    KESurveyQuestionContextBrawlMm = 2,
+    KESurveyQuestionContextRankedMm = 3,
+}
+impl ESurveyQuestionContext {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::KESurveyQuestionContextInvalid => "k_eSurveyQuestionContext_Invalid",
+            Self::KESurveyQuestionContextNormalMm => "k_eSurveyQuestionContext_NormalMM",
+            Self::KESurveyQuestionContextBrawlMm => "k_eSurveyQuestionContext_BrawlMM",
+            Self::KESurveyQuestionContextRankedMm => "k_eSurveyQuestionContext_RankedMM",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "k_eSurveyQuestionContext_Invalid" => {
+                Some(Self::KESurveyQuestionContextInvalid)
+            }
+            "k_eSurveyQuestionContext_NormalMM" => {
+                Some(Self::KESurveyQuestionContextNormalMm)
+            }
+            "k_eSurveyQuestionContext_BrawlMM" => {
+                Some(Self::KESurveyQuestionContextBrawlMm)
+            }
+            "k_eSurveyQuestionContext_RankedMM" => {
+                Some(Self::KESurveyQuestionContextRankedMm)
+            }
             _ => None,
         }
     }

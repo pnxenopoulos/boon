@@ -7,6 +7,10 @@ a breaking change.
 
 ## Unreleased
 
+- Update `boon-proto` to `0.7.11368517+6965` for Deadlock build 6965.
+  Rust callers using struct literals may need to supply the new `alternate`
+  field for hideout interactions and `context` for surveys. Exhaustive matches
+  on `EGoldSource` and `EQuestionType` must handle the new variants.
 - Speed up mixed `Demo.load()` requests by running snapshots and zipline
   history alongside the ordered event pass when workers are available.
   Set `BOON_TICK_SEGMENTS=1` for sequential playback.
